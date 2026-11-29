@@ -18,24 +18,31 @@ import numpy as np
 import trimesh
 
 
-def _make_blade_2d_outline(
-  length: float = 0.157,
-  width: float = 0.150,
-  x_start: float = 0.115,
-  n_pts: int = 96,
-) -> np.ndarray:
-  """Return (N, 2) CCW 2D polygon for a realistic teardrop/oval table tennis blade."""
-  a = length / 2.0
-  b = width / 2.0
-  cx = x_start + a
-  theta = np.linspace(0.0, 2.0 * np.pi, n_pts, endpoint=False)
-  # Slight teardrop taper near the throat (cos(theta) < 0)
-  cos_t = np.cos(theta)
-  sin_t = np.sin(theta)
-  throat_taper = 1.0 - 0.14 * np.clip(-cos_t, 0.0, 1.0) ** 1.6
-  x = cx + a * cos_t
-  y = b * sin_t * throat_taper
-  return np.column_stack([x, y])
+# ---------------------------------------------------------------------------
+# Paddle dimensions [m]  (measured from the top-view sketch)
+#
+#   s = distance along the paddle axis, measured from the reBot reference line
+#       (= carriage front face = handle butt = local x 0.015 m).
+#
+#   s = 0 .......... reference line (handle butt)
+#   s = BLADE_S .... rectangular blade + red rubber start here (sketch: 121 mm)
+#   s = TIP_S ...... blade tip                                (sketch: 240 mm)
+#
+# The blade is a plain RECTANGLE: (TIP_S - BLADE_S) long x BLADE_WIDTH wide.
+# These numbers MUST match assets/*/*.xml (box collision geom + capsule + site).
+# ---------------------------------------------------------------------------
+REF_X = 0.015  # local x of the reference line (handle butt)
+TIP_S = 0.240  # reference line -> blade tip             (sketch: 240 mm)
+BLADE_S = 0.121  # reference line -> start of blade/rubber (sketch: 121 mm)
+BLADE_WIDTH = 0.110  # blade width                            (sketch: 110 mm)
+HANDLE_OVERLAP = 0.010  # handle pokes 10 mm into the blade so there is no gap
+
+
+def _make_blade_2d_outline() -> np.ndarray:
+  """Return (4, 2) CCW rectangle (local x, y) covering s in [BLADE_S, TIP_S]."""
+  x0, x1 = REF_X + BLADE_S, REF_X + TIP_S
+  hw = BLADE_WIDTH / 2.0
+  return np.array([[x0, -hw], [x1, -hw], [x1, hw], [x0, hw]])
 
 
 def _extrude_polygon(
@@ -149,18 +156,14 @@ def _make_flange_mount() -> trimesh.Trimesh:
   return mount
 
 
-def build_all_meshes(output_dir: Path) -> None:
-  output_dir.mkdir(parents=True, exist_ok=True)
+def build_all_meshes(output_dirs: list[Path]) -> None:
+  # Wood blade and both rubber sheets share the same rectangular footprint.
+  rect = _make_blade_2d_outline()
 
-  blade_poly = _make_blade_2d_outline(length=0.157, width=0.150, x_start=0.115)
-  # Slightly inset rubber sheet (1 mm inset from blade edge)
-  centroid = blade_poly.mean(axis=0)
-  rubber_poly = centroid + 0.985 * (blade_poly - centroid)
-
-  blade_wood = _extrude_polygon(blade_poly, z_min=-0.0030, z_max=0.0030)
-  rubber_red = _extrude_polygon(rubber_poly, z_min=0.0030, z_max=0.0050)
-  rubber_black = _extrude_polygon(rubber_poly, z_min=-0.0050, z_max=-0.0030)
-  handle = _make_flared_handle(x_start=0.015, x_end=0.125)
+  blade_wood = _extrude_polygon(rect, z_min=-0.0030, z_max=0.0030)
+  rubber_red = _extrude_polygon(rect, z_min=0.0030, z_max=0.0050)
+  rubber_black = _extrude_polygon(rect, z_min=-0.0050, z_max=-0.0030)
+  handle = _make_flared_handle(x_start=REF_X, x_end=REF_X + BLADE_S + HANDLE_OVERLAP)
   flange_mount = _make_flange_mount()
 
   meshes = {
@@ -171,12 +174,24 @@ def build_all_meshes(output_dir: Path) -> None:
     "paddle_flange_mount.obj": flange_mount,
   }
 
-  for filename, mesh in meshes.items():
-    out_path = output_dir / filename
-    mesh.export(out_path)
-    print(f"Wrote {out_path} ({len(mesh.vertices)} verts, {len(mesh.faces)} faces, bounds={np.round(mesh.bounds, 4).tolist()})")
+  for output_dir in output_dirs:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for filename, mesh in meshes.items():
+      out_path = output_dir / filename
+      mesh.export(out_path)
+      print(
+        f"Wrote {out_path} ({len(mesh.vertices)} verts, {len(mesh.faces)} faces, "
+        f"watertight={mesh.is_watertight}, bounds={np.round(mesh.bounds, 4).tolist()})"
+      )
 
 
 if __name__ == "__main__":
   project_root = Path(__file__).resolve().parent.parent
-  build_all_meshes(project_root / "assets" / "ping_pong_paddle" / "meshes")
+  build_all_meshes(
+    [
+      # Standalone paddle asset
+      project_root / "assets" / "ping_pong_paddle" / "meshes",
+      # Copy used by the robot + paddle MJCF (meshdir="meshes" + file="paddle/...")
+      project_root / "assets" / "rebot_b601_dm_paddle" / "meshes" / "paddle",
+    ]
+  )

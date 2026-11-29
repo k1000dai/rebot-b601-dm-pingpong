@@ -96,8 +96,8 @@ ARM_ACTUATORS = tuple(
 ##
 
 # Horizontal red-face-up paddle pose (gripper + TT fingers A/B clamping paddle):
-# paddle_center world position = (0.469, 0.0, 0.570) m, normal = (0, 0, +1).
-HOME_PADDLE_CENTER_POS: tuple[float, float, float] = (0.469, 0.0, 0.570)
+# paddle_center world position = (0.471, 0.0, 0.570) m, normal = (0, 0, +1).
+HOME_PADDLE_CENTER_POS: tuple[float, float, float] = (0.471, 0.0, 0.570)
 
 HOME_KEYFRAME = EntityCfg.InitialStateCfg(
   pos=(0.0, 0.0, 0.0),
