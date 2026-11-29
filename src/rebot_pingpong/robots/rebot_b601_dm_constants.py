@@ -107,7 +107,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
     "joint3": -1.8,
     "joint4": 0.6,
     "joint5": 0.0,
-    "joint6": -1.5708,
+    "joint6": 0.0,
   },
   joint_vel={".*": 0.0},
 )

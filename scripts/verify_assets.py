@@ -22,7 +22,7 @@ ROBOT_XML = PROJECT_ROOT / "assets" / "rebot_b601_dm_paddle" / "rebot_b601_dm_pa
 PADDLE_XML = PROJECT_ROOT / "assets" / "ping_pong_paddle" / "model.xml"
 BALL_XML = PROJECT_ROOT / "assets" / "ping_pong_ball" / "model.xml"
 
-HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, -1.5708], dtype=np.float64)
+HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=np.float64)
 EFFECTIVE_INERTIAS = np.array([0.14148, 0.65426, 0.31247, 0.06536, 0.03205, 0.01077])
 EFFORT_LIMITS = np.array([28.0, 28.0, 28.0, 10.0, 10.0, 10.0])
 ARMATURES = np.array([0.032, 0.032, 0.032, 0.0018, 0.0018, 0.0018])

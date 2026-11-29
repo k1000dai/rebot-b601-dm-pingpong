@@ -219,45 +219,44 @@
                     <geom name="gripper_base_collision" class="collision" type="mesh"
                           mesh="gripper_base_col_mesh"/>
 
-                    <!-- Left carriage + custom TT Finger A (clamped at +8 mm) -->
+                    <!-- Left carriage + custom TT Finger A (clamped at +12 mm) -->
                     <geom name="finger_left_carriage_visual" class="visual"
-                          pos="0 0.008 0" mesh="finger_left_carriage_mesh"
+                          pos="0 0.012 0" mesh="finger_left_carriage_mesh"
                           material="gripper_carriage_grey_mat"/>
                     <geom name="finger_left_travel_stop_visual" class="visual"
-                          pos="0 0.008 0" mesh="finger_left_travel_stop_mesh"
+                          pos="0 0.012 0" mesh="finger_left_travel_stop_mesh"
                           material="seeed_yellow_mat"/>
                     <geom name="finger_left_rack_visual" class="visual"
-                          pos="0 0.008 0" mesh="finger_left_rack_mesh"
+                          pos="0 0.012 0" mesh="finger_left_rack_mesh"
                           material="anodized_grey_mat"/>
                     <geom name="tt_finger_a_visual" class="visual"
-                          pos="-0.0648 0.0265 0" quat="-0.5 0.5 -0.5 0.5"
+                          pos="-0.0648 0.0305 0" quat="-0.5 0.5 -0.5 0.5"
                           mesh="tt_finger_a_mesh" material="tt_finger_printed_mat"/>
                     <geom name="tt_finger_a_collision" class="collision" type="mesh"
-                          pos="-0.0648 0.0265 0" quat="-0.5 0.5 -0.5 0.5"
+                          pos="-0.0648 0.0305 0" quat="-0.5 0.5 -0.5 0.5"
                           mesh="tt_finger_a_col_mesh" rgba="0.25 0.55 0.90 0.45"/>
 
-                    <!-- Right carriage + custom TT Finger B (clamped at -8 mm) -->
+                    <!-- Right carriage + custom TT Finger B (clamped at -12 mm) -->
                     <geom name="finger_right_carriage_visual" class="visual"
-                          pos="0 -0.008 0" mesh="finger_right_carriage_mesh"
+                          pos="0 -0.012 0" mesh="finger_right_carriage_mesh"
                           material="gripper_carriage_grey_mat"/>
                     <geom name="finger_right_travel_stop_visual" class="visual"
-                          pos="0 -0.008 0" mesh="finger_right_travel_stop_mesh"
+                          pos="0 -0.012 0" mesh="finger_right_travel_stop_mesh"
                           material="seeed_yellow_mat"/>
                     <geom name="finger_right_rack_visual" class="visual"
-                          pos="0 -0.008 0" mesh="finger_right_rack_mesh"
+                          pos="0 -0.012 0" mesh="finger_right_rack_mesh"
                           material="anodized_grey_mat"/>
                     <geom name="tt_finger_b_visual" class="visual"
-                          pos="-0.0648 -0.0265 0" quat="0.5 0.5 0.5 0.5"
+                          pos="-0.0648 -0.0305 0" quat="0.5 0.5 0.5 0.5"
                           mesh="tt_finger_b_mesh" material="tt_finger_printed_mat"/>
                     <geom name="tt_finger_b_collision" class="collision" type="mesh"
-                          pos="-0.0648 -0.0265 0" quat="0.5 0.5 0.5 0.5"
+                          pos="-0.0648 -0.0305 0" quat="0.5 0.5 0.5 0.5"
                           mesh="tt_finger_b_col_mesh" rgba="0.25 0.55 0.90 0.45"/>
 
-                    <!-- Table tennis paddle rigidly clamped between TT fingers A & B.
+                    <!-- Table tennis paddle rigidly clamped between TT fingers A & B (left/right sides of handle).
                          Handle butt sits flush at carriage front (x = -0.065), blade extends along +X.
-                         Rotated +90 deg about X so paddle faces align with the finger cradle pockets;
-                         joint6 = +1.5708 rad orients the red face (+Z) straight up in world frame. -->
-                    <body name="paddle_link" pos="-0.080 0 0" quat="0.7071068 0.7071068 0 0">
+                         At joint6 = 0, the gripper rail is horizontal and the red face (+Z) points straight up. -->
+                    <body name="paddle_link" pos="-0.080 0 0">
                       <geom name="paddle_blade_wood_visual" class="visual"
                             mesh="paddle_blade_wood_vis" material="paddle_wood_mat"/>
                       <geom name="paddle_rubber_red_visual" class="visual"
