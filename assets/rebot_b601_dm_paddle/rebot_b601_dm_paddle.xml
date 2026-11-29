@@ -16,7 +16,7 @@
   </default>
 
   <asset>
-    <!-- reBot B601-DM visual meshes (official Seeed Studio DM description) -->
+    <!-- reBot B601-DM arm visual meshes (official Seeed Studio DM description) -->
     <mesh name="base_link_hardware_black_mesh" file="visual/colored_base_link_hardware_black.stl"/>
     <mesh name="base_link_matte_black_mesh" file="visual/colored_base_link_matte_black.stl"/>
     <mesh name="base_link_silver_trim_mesh" file="visual/colored_base_link_silver_trim.stl"/>
@@ -47,6 +47,23 @@
     <mesh name="link6_hardware_black_mesh" file="visual/colored_link6_hardware_black.stl"/>
     <mesh name="link6_matte_black_mesh" file="visual/colored_link6_matte_black.stl"/>
 
+    <!-- reBot B601-DM parallel gripper visual meshes -->
+    <mesh name="gripper_base_hardware_black_mesh" file="visual/colored_gripper_base_hardware_black.stl"/>
+    <mesh name="gripper_base_metal_mesh" file="visual/colored_gripper_base_metal.stl"/>
+    <mesh name="gripper_base_seeed_yellow_mesh" file="visual/colored_gripper_base_seeed_yellow.stl"/>
+    <mesh name="finger_left_carriage_mesh" file="shared/colored_left_finger_carriage_grey.stl"/>
+    <mesh name="finger_left_travel_stop_mesh" file="shared/colored_left_finger_travel_stop_yellow.stl"/>
+    <mesh name="finger_left_rack_mesh" file="visual/colored_left_finger_rack_metal.stl"/>
+    <mesh name="finger_right_carriage_mesh" file="shared/colored_right_finger_carriage_grey.stl"/>
+    <mesh name="finger_right_travel_stop_mesh" file="shared/colored_right_finger_travel_stop_yellow.stl"/>
+    <mesh name="finger_right_rack_mesh" file="visual/colored_right_finger_rack_metal.stl"/>
+
+    <!-- Custom 3D-printed table tennis paddle-holding fingers (from STEP CAD) -->
+    <mesh name="tt_finger_a_mesh" file="paddle/reBot_TT_finger_A.stl"/>
+    <mesh name="tt_finger_b_mesh" file="paddle/reBot_TT_finger_B.stl"/>
+    <mesh name="tt_finger_a_col_mesh" file="paddle/reBot_TT_finger_A.stl" maxhullvert="64"/>
+    <mesh name="tt_finger_b_col_mesh" file="paddle/reBot_TT_finger_B.stl" maxhullvert="64"/>
+
     <!-- reBot B601-DM convex hull collision meshes -->
     <mesh name="base_link_col_mesh" file="collision/base_link.STL" maxhullvert="64"/>
     <mesh name="link1_col_mesh" file="collision/link1.STL" maxhullvert="64"/>
@@ -55,13 +72,13 @@
     <mesh name="link4_col_mesh" file="collision/link4.STL" maxhullvert="64"/>
     <mesh name="link5_col_mesh" file="collision/link5.STL" maxhullvert="64"/>
     <mesh name="link6_col_mesh" file="collision/link6.STL" maxhullvert="64"/>
+    <mesh name="gripper_base_col_mesh" file="collision/gripper_base.stl" maxhullvert="64"/>
 
     <!-- Table tennis paddle visual meshes -->
     <mesh name="paddle_blade_wood_vis" file="paddle/paddle_blade_wood.obj"/>
     <mesh name="paddle_rubber_red_vis" file="paddle/paddle_rubber_red.obj"/>
     <mesh name="paddle_rubber_black_vis" file="paddle/paddle_rubber_black.obj"/>
     <mesh name="paddle_handle_vis" file="paddle/paddle_handle.obj"/>
-    <mesh name="paddle_flange_mount_vis" file="paddle/paddle_flange_mount.obj"/>
 
     <!-- Official Seeed Studio B601-DM materials -->
     <material name="anodized_grey_mat" rgba="0.831373 0.847059 0.831373 1"
@@ -74,6 +91,10 @@
               specular="0.22" shininess="0.26" metallic="0.18" roughness="0.34"/>
     <material name="silver_trim_mat" rgba="0.878431 0.890196 0.874510 1"
               specular="0.72" shininess="0.90" metallic="0.88" roughness="0.18"/>
+    <material name="gripper_carriage_grey_mat" rgba="0.239 0.278 0.271 1"
+              specular="0.30" shininess="0.30" metallic="0.62" roughness="0.38"/>
+    <material name="tt_finger_printed_mat" rgba="0.14 0.16 0.18 1"
+              specular="0.28" shininess="0.32" metallic="0.05" roughness="0.52"/>
 
     <!-- Table tennis paddle materials -->
     <material name="paddle_wood_mat" rgba="0.80 0.65 0.45 1"
@@ -84,8 +105,6 @@
               specular="0.18" shininess="0.22" metallic="0.0" roughness="0.65"/>
     <material name="paddle_handle_mat" rgba="0.62 0.42 0.24 1"
               specular="0.20" shininess="0.25" metallic="0.0" roughness="0.60"/>
-    <material name="paddle_mount_mat" rgba="0.12 0.13 0.14 1"
-              specular="0.35" shininess="0.40" metallic="0.15" roughness="0.45"/>
   </asset>
 
   <worldbody>
@@ -186,40 +205,83 @@
                   <geom name="link6_collision" class="collision" type="mesh"
                         mesh="link6_col_mesh"/>
 
-                  <!-- Table tennis paddle rigidly mounted to link6 flange (z = 0.0532 m).
-                       Maps paddle +X (handle->blade) to link6 +Z, and paddle +Z (red face normal)
-                       to link6 +X so the red striking face points straight up (+Z) at joint6=0. -->
-                  <body name="paddle_link" pos="0 0 0.0532" quat="0 0.7071068 0 0.7071068">
-                    <!-- Visual meshes (group 2, zero mass) -->
-                    <geom name="paddle_blade_wood_visual" class="visual"
-                          mesh="paddle_blade_wood_vis" material="paddle_wood_mat"/>
-                    <geom name="paddle_rubber_red_visual" class="visual"
-                          mesh="paddle_rubber_red_vis" material="paddle_rubber_red_mat"/>
-                    <geom name="paddle_rubber_black_visual" class="visual"
-                          mesh="paddle_rubber_black_vis" material="paddle_rubber_black_mat"/>
-                    <geom name="paddle_handle_visual" class="visual"
-                          mesh="paddle_handle_vis" material="paddle_handle_mat"/>
-                    <geom name="paddle_flange_mount_visual" class="visual"
-                          mesh="paddle_flange_mount_vis" material="paddle_mount_mat"/>
+                  <!-- Official B601-DM parallel gripper + custom TT fingers A & B rigidly clamping the paddle -->
+                  <body name="end_link" pos="0 0 0.15539"
+                        quat="0.0000327579 0.7071080791 -0.0000327581 0.7071054818">
+                    <inertial pos="-0.068 0 0" mass="0.56"
+                              diaginertia="0.00045 0.00025 0.00055"/>
+                    <geom name="gripper_base_hardware_black_visual" class="visual"
+                          mesh="gripper_base_hardware_black_mesh" material="hardware_black_mat"/>
+                    <geom name="gripper_base_metal_visual" class="visual"
+                          mesh="gripper_base_metal_mesh" material="anodized_grey_mat"/>
+                    <geom name="gripper_base_seeed_yellow_visual" class="visual"
+                          mesh="gripper_base_seeed_yellow_mesh" material="seeed_yellow_mat"/>
+                    <geom name="gripper_base_collision" class="collision" type="mesh"
+                          mesh="gripper_base_col_mesh"/>
 
-                    <!-- Collision primitives (group 3) -->
-                    <geom name="paddle_blade_collision" class="collision" type="cylinder"
-                          pos="0.1935 0 0" size="0.074 0.005" mass="0.125"
-                          condim="4" priority="1" friction="0.70 0.005 0.0005"
-                          solref="-12000 -15" solimp="0.95 0.99 0.0005"
-                          rgba="0.90 0.80 0.15 0.50"/>
-                    <geom name="paddle_handle_collision" class="collision" type="capsule"
-                          fromto="0.025 0 0 0.120 0 0" size="0.014" mass="0.050"
-                          rgba="0.20 0.75 0.35 0.45"/>
-                    <geom name="paddle_mount_collision" class="collision" type="cylinder"
-                          pos="0.015 0 0" quat="0.7071068 0 0.7071068 0"
-                          size="0.026 0.015" mass="0.035"
-                          rgba="0.25 0.55 0.90 0.45"/>
+                    <!-- Left carriage + custom TT Finger A (clamped at +8 mm) -->
+                    <geom name="finger_left_carriage_visual" class="visual"
+                          pos="0 0.008 0" mesh="finger_left_carriage_mesh"
+                          material="gripper_carriage_grey_mat"/>
+                    <geom name="finger_left_travel_stop_visual" class="visual"
+                          pos="0 0.008 0" mesh="finger_left_travel_stop_mesh"
+                          material="seeed_yellow_mat"/>
+                    <geom name="finger_left_rack_visual" class="visual"
+                          pos="0 0.008 0" mesh="finger_left_rack_mesh"
+                          material="anodized_grey_mat"/>
+                    <geom name="tt_finger_a_visual" class="visual"
+                          pos="-0.0648 0.0265 0" quat="-0.5 0.5 -0.5 0.5"
+                          mesh="tt_finger_a_mesh" material="tt_finger_printed_mat"/>
+                    <geom name="tt_finger_a_collision" class="collision" type="mesh"
+                          pos="-0.0648 0.0265 0" quat="-0.5 0.5 -0.5 0.5"
+                          mesh="tt_finger_a_col_mesh" rgba="0.25 0.55 0.90 0.45"/>
 
-                    <!-- Striking surface center site (+Z points out of red rubber face) -->
-                    <site name="paddle_center" group="4" type="cylinder"
-                          pos="0.1935 0 0.005" size="0.015 0.001"
-                          rgba="0.15 0.80 0.85 0.45"/>
+                    <!-- Right carriage + custom TT Finger B (clamped at -8 mm) -->
+                    <geom name="finger_right_carriage_visual" class="visual"
+                          pos="0 -0.008 0" mesh="finger_right_carriage_mesh"
+                          material="gripper_carriage_grey_mat"/>
+                    <geom name="finger_right_travel_stop_visual" class="visual"
+                          pos="0 -0.008 0" mesh="finger_right_travel_stop_mesh"
+                          material="seeed_yellow_mat"/>
+                    <geom name="finger_right_rack_visual" class="visual"
+                          pos="0 -0.008 0" mesh="finger_right_rack_mesh"
+                          material="anodized_grey_mat"/>
+                    <geom name="tt_finger_b_visual" class="visual"
+                          pos="-0.0648 -0.0265 0" quat="0.5 0.5 0.5 0.5"
+                          mesh="tt_finger_b_mesh" material="tt_finger_printed_mat"/>
+                    <geom name="tt_finger_b_collision" class="collision" type="mesh"
+                          pos="-0.0648 -0.0265 0" quat="0.5 0.5 0.5 0.5"
+                          mesh="tt_finger_b_col_mesh" rgba="0.25 0.55 0.90 0.45"/>
+
+                    <!-- Table tennis paddle rigidly clamped between TT fingers A & B.
+                         Handle butt sits flush at carriage front (x = -0.065), blade extends along +X.
+                         Rotated +90 deg about X so paddle faces align with the finger cradle pockets;
+                         joint6 = +1.5708 rad orients the red face (+Z) straight up in world frame. -->
+                    <body name="paddle_link" pos="-0.080 0 0" quat="0.7071068 0.7071068 0 0">
+                      <geom name="paddle_blade_wood_visual" class="visual"
+                            mesh="paddle_blade_wood_vis" material="paddle_wood_mat"/>
+                      <geom name="paddle_rubber_red_visual" class="visual"
+                            mesh="paddle_rubber_red_vis" material="paddle_rubber_red_mat"/>
+                      <geom name="paddle_rubber_black_visual" class="visual"
+                            mesh="paddle_rubber_black_vis" material="paddle_rubber_black_mat"/>
+                      <geom name="paddle_handle_visual" class="visual"
+                            mesh="paddle_handle_vis" material="paddle_handle_mat"/>
+
+                      <!-- Collision primitives (group 3) -->
+                      <geom name="paddle_blade_collision" class="collision" type="cylinder"
+                            pos="0.1935 0 0" size="0.074 0.005" mass="0.125"
+                            condim="4" priority="1" friction="0.70 0.005 0.0005"
+                            solref="-12000 -15" solimp="0.95 0.99 0.0005"
+                            rgba="0.90 0.80 0.15 0.50"/>
+                      <geom name="paddle_handle_collision" class="collision" type="capsule"
+                            fromto="0.025 0 0 0.120 0 0" size="0.014" mass="0.050"
+                            rgba="0.20 0.75 0.35 0.45"/>
+
+                      <!-- Striking surface center site (+Z points out of red rubber face) -->
+                      <site name="paddle_center" group="4" type="cylinder"
+                            pos="0.1935 0 0.005" size="0.015 0.001"
+                            rgba="0.15 0.80 0.85 0.45"/>
+                    </body>
                   </body>
                 </body>
               </body>
@@ -237,6 +299,7 @@
     <exclude body1="link3" body2="link4"/>
     <exclude body1="link4" body2="link5"/>
     <exclude body1="link5" body2="link6"/>
-    <exclude body1="link6" body2="paddle_link"/>
+    <exclude body1="link6" body2="end_link"/>
+    <exclude body1="end_link" body2="paddle_link"/>
   </contact>
 </mujoco>

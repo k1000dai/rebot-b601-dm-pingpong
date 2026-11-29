@@ -43,14 +43,14 @@ def get_ping_pong_ball_spec() -> mujoco.MjSpec:
 # Damiao actuator parameters (reBot B601-DM: DM-J4340P-2EC on J1-J3, DM-J4310-2EC on J4-J6).
 ##
 
-# Diagonal joint-space inertias M_ii computed at HOME_KEYFRAME with paddle attached.
+# Diagonal joint-space inertias M_ii computed at HOME_KEYFRAME with gripper + TT fingers + paddle.
 EFFECTIVE_INERTIAS: dict[str, float] = {
-  "joint1": 0.09407,
-  "joint2": 0.51775,
-  "joint3": 0.22141,
-  "joint4": 0.04231,
-  "joint5": 0.02273,
-  "joint6": 0.01033,
+  "joint1": 0.14148,
+  "joint2": 0.65426,
+  "joint3": 0.31247,
+  "joint4": 0.06536,
+  "joint5": 0.03205,
+  "joint6": 0.01077,
 }
 
 ARMATURE_DM_4340 = 0.032
@@ -95,9 +95,9 @@ ARM_ACTUATORS = tuple(
 # Keyframe config.
 ##
 
-# Horizontal red-face-up paddle pose:
-# paddle_center world position = (0.447, 0.0, 0.570) m, normal = (0, 0, +1).
-HOME_PADDLE_CENTER_POS: tuple[float, float, float] = (0.447, 0.0, 0.570)
+# Horizontal red-face-up paddle pose (gripper + TT fingers A/B clamping paddle):
+# paddle_center world position = (0.469, 0.0, 0.570) m, normal = (0, 0, +1).
+HOME_PADDLE_CENTER_POS: tuple[float, float, float] = (0.469, 0.0, 0.570)
 
 HOME_KEYFRAME = EntityCfg.InitialStateCfg(
   pos=(0.0, 0.0, 0.0),
@@ -107,7 +107,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
     "joint3": -1.8,
     "joint4": 0.6,
     "joint5": 0.0,
-    "joint6": 0.0,
+    "joint6": -1.5708,
   },
   joint_vel={".*": 0.0},
 )
