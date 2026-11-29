@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rebot-b601-dm-pingpong"
+version = "0.1.0"
+description = "Seeed Studio reBot B601-DM table tennis ball bouncing assets and mjlab RL task."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "mjlab>=1.6.0",
+  "mujoco>=3.2.0",
+  "numpy",
+  "torch",
+]
+
+[project.entry-points."mjlab.tasks"]
+rebot_pingpong = "rebot_pingpong"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rebot_pingpong"]

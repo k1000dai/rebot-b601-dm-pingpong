@@ -1,0 +1,15 @@
+"""reBot B601-DM ping-pong bouncing package and mjlab task registration."""
+
+from mjlab.tasks.manipulation.rl import ManipulationOnPolicyRunner
+from mjlab.tasks.registry import register_mjlab_task
+
+from rebot_pingpong.tasks.pingpong_env_cfg import rebot_b601_dm_pingpong_env_cfg
+from rebot_pingpong.tasks.rl_cfg import rebot_b601_dm_pingpong_ppo_runner_cfg
+
+register_mjlab_task(
+  task_id="Mjlab-PingPong-Bounce-Rebot-B601-DM",
+  env_cfg=rebot_b601_dm_pingpong_env_cfg(play=False),
+  play_env_cfg=rebot_b601_dm_pingpong_env_cfg(play=True),
+  rl_cfg=rebot_b601_dm_pingpong_ppo_runner_cfg(),
+  runner_cls=ManipulationOnPolicyRunner,
+)

@@ -1,0 +1,34 @@
+<mujoco model="ping_pong_ball">
+  <compiler angle="radian" autolimits="true"/>
+
+  <default>
+    <default class="ping_pong_ball">
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <!-- ITTF 40+ ABS ping-pong ball: 40 mm diameter, 2.7 g mass.
+             Direct-mode solref (-12000, -15) yields consistent e ~= 0.80 at dt=0.0025s. -->
+        <geom group="3" contype="1" conaffinity="1" condim="4"
+              priority="1" friction="0.45 0.002 0.0002"
+              solref="-12000 -15" solimp="0.95 0.99 0.0005"
+              rgba="0.20 0.75 0.35 0.45"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="ping_pong_ball_orange_mat" rgba="1.00 0.52 0.06 1"
+              specular="0.40" shininess="0.50" metallic="0.0" roughness="0.32"/>
+  </asset>
+
+  <worldbody>
+    <!-- Root body: zero transform, no freejoint (added when spawning in scene/mjlab). -->
+    <body name="ping_pong_ball" childclass="ping_pong_ball">
+      <geom name="ping_pong_ball_visual" class="visual" type="sphere"
+            size="0.020" material="ping_pong_ball_orange_mat"/>
+      <geom name="ping_pong_ball_collision" class="collision" type="sphere"
+            size="0.020" mass="0.0027"/>
+    </body>
+  </worldbody>
+</mujoco>

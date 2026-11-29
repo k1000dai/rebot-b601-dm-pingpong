@@ -1,0 +1,70 @@
+# reBot B601-DM Table Tennis Ball Bouncing (`mjlab`)
+
+Seeed Studio **reBot B601-DM** (6-DOF Damiao motor arm) に卓球ラケットを装着し、卓球の球をトントン（連続バウンド）させるための MuJoCo アセットおよび **`mjlab`** (MuJoCo-Warp ベース強化学習フレームワーク) シミュレーションパッケージです。
+
+## ディレクトリ構成
+
+```text
+rebot_b601_dm_pingpong/
+├── pyproject.toml                         # mjlab.tasks エントリポイント付き独立パッケージ
+├── assets/
+│   ├── ping_pong_paddle/                  # 卓球ラケット単体 MuJoCo アセット (ITTF 規格準拠)
+│   │   ├── model.xml
+│   │   └── meshes/                        # ブレード・赤/黒ラバー・フレアグリップ・フランジアダプタ (.obj)
+│   ├── ping_pong_ball/                    # 卓球ボール単体アセット (40mm / 2.7g / 反発係数 e ≈ 0.80)
+│   │   └── model.xml
+│   └── rebot_b601_dm_paddle/              # reBot B601-DM + 卓球ラケット統合 MJCF
+│       ├── rebot_b601_dm_paddle.xml
+│       └── meshes/                        # B601-DM 公式 STL + ラケット OBJ
+├── src/rebot_pingpong/
+│   ├── __init__.py                        # Mjlab-PingPong-Bounce-Rebot-B601-DM タスク登録
+│   ├── robots/rebot_b601_dm_constants.py  # EntityCfg / DM-J4340P & DM-J4310 PD ゲイン / HOME 姿勢
+│   └── tasks/
+│       ├── pingpong_env_cfg.py            # ManagerBasedRlEnvCfg (観測・報酬・終了条件・センサ)
+│       ├── rl_cfg.py                      # RSL-RL PPO ハイパーパラメータ
+│       └── mdp/                           # observations.py / rewards.py / terminations.py / events.py
+└── scripts/
+    ├── build_paddle_meshes.py             # ラケット 3D メッシュ生成スクリプト
+    └── verify_assets.py                   # MuJoCo 単体検証 (コンパイル・反発係数・4秒トントンデモ)
+```
+
+## 物理・設計のポイント
+
+- **フランジ直付けマウント**: B601-DM の `link6` 先端フランジ (`z = 0.0532 m`) に 3D プリント製フランジアダプタ経由でラケットを剛結 (`paddle_link`, 総質量 `0.210 kg`)。ホーム姿勢 `q = [0.0, -1.2, -1.8, 0.6, 0.0, 0.0]` で赤いラバー面が完全に水平上向き (`normal = [0, 0, +1]`, 中心 `(0.447, 0.0, 0.570) m`) になります。
+- **クリーンな衝突形状と反発設定**: 打球面コリジョンにフラットな `cylinder` (`r = 0.074 m`) を採用し、メッシュ分割による法線ブレを防止。`solref="-12000 -15"` (`priority="1"`) により卓球ボールらしい反発係数 ($e \approx 0.80$) を再現しています。
+- **Damiao モータキャリブレーション**: `DM-J4340P-2EC` (`J1–J3`, 28 Nm) と `DM-J4310-2EC` (`J4–J6`, 10 Nm) のロータ反射慣性およびホーム姿勢での実効慣性 $M_{ii}$ から PD ゲイン ($\omega_n = 4\text{ Hz}, \zeta = 1.0$) を算出しています。
+
+## クイックスタート
+
+### 1. 単体 MuJoCo 物理検証 & トントンデモ (CPU / macOS でも即動作)
+
+```bash
+uv run --with mujoco --with numpy --with Pillow python scripts/verify_assets.py --render preview.png
+```
+
+### 2. `mjlab` での強化学習 (GPU / CUDA 推奨)
+
+`mjlab` 環境に本パッケージを editable インストールすると、`mjlab.tasks` エントリポイントからタスクが自動登録されます。
+
+```bash
+uv pip install -e .
+```
+
+タスク登録の確認:
+
+```bash
+uv run list-envs | grep PingPong
+# -> Mjlab-PingPong-Bounce-Rebot-B601-DM
+```
+
+PPO 学習の開始:
+
+```bash
+uv run train Mjlab-PingPong-Bounce-Rebot-B601-DM --env.scene.num-envs 2048
+```
+
+学習済みポリシーの再生 (Viser ビューア):
+
+```bash
+uv run play Mjlab-PingPong-Bounce-Rebot-B601-DM --checkpoint-file logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_latest.pt
+```

@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Training & logs
+logs/
+wandb/
+outputs/
+*.pt
+*.onnx
+*.mp4
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
