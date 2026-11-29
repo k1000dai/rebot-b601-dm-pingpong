@@ -16,6 +16,7 @@ outputs/
 *.pt
 *.onnx
 *.mp4
+!media/*.mp4
 
 # OS / Editor
 .DS_Store

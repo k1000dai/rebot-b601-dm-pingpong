@@ -25,7 +25,8 @@ rebot_b601_dm_pingpong/
 │       └── mdp/                           # observations.py / rewards.py / terminations.py / events.py
 └── scripts/
     ├── build_paddle_meshes.py             # ラケット 3D メッシュ生成スクリプト
-    └── verify_assets.py                   # MuJoCo 単体検証 (コンパイル・反発係数・4秒トントンデモ)
+    ├── verify_assets.py                   # MuJoCo 単体検証 (コンパイル・反発係数・4秒トントンデモ)
+    └── render_tonton_video.py             # 60 fps MP4 デモ動画レンダリングスクリプト
 ```
 
 ## 物理・設計のポイント
@@ -36,11 +37,14 @@ rebot_b601_dm_pingpong/
 
 ## クイックスタート
 
-### 1. 単体 MuJoCo 物理検証 & トントンデモ (CPU / macOS でも即動作)
+### 1. 単体 MuJoCo 物理検証 & トントンデモ動画 (CPU / macOS でも即動作)
 
 ```bash
 uv run --with mujoco --with numpy --with Pillow python scripts/verify_assets.py --render preview.png
+uv run --with mujoco --with numpy python scripts/render_tonton_video.py --output media/tonton_demo.mp4
 ```
+
+生成済みデモ動画は [`media/tonton_demo.mp4`](media/tonton_demo.mp4) に収録しています。
 
 ### 2. `mjlab` での強化学習 (GPU / CUDA 推奨)
 
