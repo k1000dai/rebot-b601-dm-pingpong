@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import mujoco
+import numpy as np
 
 from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
@@ -28,6 +29,26 @@ PING_PONG_BALL_XML: Path = (
 def get_rebot_b601_dm_paddle_spec() -> mujoco.MjSpec:
   assert REBOT_B601_DM_PADDLE_XML.exists(), f"Missing {REBOT_B601_DM_PADDLE_XML}"
   return mujoco.MjSpec.from_file(str(REBOT_B601_DM_PADDLE_XML))
+
+
+##
+# Air (fluid medium) for ball drag. The ball's drag/Magnus coefficients live on its
+# collision geom in assets/ping_pong_ball/model.xml (ellipsoid fluid model).
+##
+
+AIR_DENSITY: float = 1.204  # kg/m^3, dry air at 20 degC, 1 atm.
+AIR_VISCOSITY: float = 1.81e-5  # Pa*s, dynamic viscosity of air at 20 degC.
+
+
+def set_air_medium(spec: mujoco.MjSpec) -> None:
+  """Scene ``spec_fn``: fill the world with air so MuJoCo applies fluid forces.
+
+  MuJoCo Warp only enables fluid forces if density/viscosity are non-zero when the
+  model is uploaded, so this must be set at spec level (per-env randomization of
+  the density happens later in ``randomize_air_density``).
+  """
+  spec.option.density = AIR_DENSITY
+  spec.option.viscosity = AIR_VISCOSITY
 
 
 def get_ping_pong_ball_spec() -> mujoco.MjSpec:
@@ -113,10 +134,93 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
 )
 
 ##
+# Simulation / control timing.
+##
+
+# The policy runs at 90 Hz (same rate as the camera). Physics runs DECIMATION times
+# faster: 1/360 s ~= 2.78 ms, close to the 2.5 ms the contact model was tuned at.
+POLICY_HZ: float = 90.0
+DECIMATION: int = 4
+SIM_TIMESTEP: float = 1.0 / (POLICY_HZ * DECIMATION)
+
+##
+# Ball <-> paddle restitution (coefficient of restitution, e).
+##
+
+# The bounce is a spring-damper contact in MuJoCo's "direct" solref mode:
+# solref = (-stiffness, -damping). Stiffness is fixed; damping sets how much energy
+# the bounce loses, i.e. e. The mapping damping -> e also depends on the timestep,
+# and even on the physics engine: for the same solref, MuJoCo Warp (GPU, used for
+# training) gives ~0.07 lower e than CPU MuJoCo. So it is *measured* in the mjlab
+# training env, not computed: run
+#   uv run python scripts/verify_assets.py --calibrate
+# and paste the printed table here whenever SIM_TIMESTEP, the stiffness, solimp,
+# the contact settings or the MuJoCo Warp version change.
+# Stiffness k is per unit mass (acceleration = -k*penetration - b*velocity), so the
+# contact "rings" at omega = sqrt(k) ~= 173 rad/s: contact lasts ~18 ms (~6.5 physics
+# steps). 12000 was too soft: fast balls (> ~3 m/s) sank through the 10 mm blade and
+# came out the other side. e depends on b / (2*sqrt(k)), so b scales with sqrt(k).
+BALL_CONTACT_STIFFNESS: float = 30000.0
+
+# (damping, e) pairs. Measured with MuJoCo Warp at SIM_TIMESTEP = 1/360 s, stiffness
+# 30000, drop from 0.25 m (impact ~2.2 m/s) onto the paddle held at HOME by its PD
+# control, no air. CPU MuJoCo scripts (render_tonton_video.py etc.) will see higher e.
+RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
+  (15.0, 0.819),
+  (20.0, 0.776),
+  (25.0, 0.746),
+  (30.0, 0.716),
+  (35.0, 0.686),
+  (40.0, 0.657),
+  (45.0, 0.628),
+  (50.0, 0.600),
+  (55.0, 0.573),
+  (60.0, 0.546),
+  (65.0, 0.520),
+  (70.0, 0.494),
+  (75.0, 0.470),
+  (80.0, 0.446),
+  (85.0, 0.422),
+  (90.0, 0.400),
+  (95.0, 0.382),
+  (100.0, 0.367),
+  (105.0, 0.353),
+  (110.0, 0.339),
+  (115.0, 0.324),
+  (120.0, 0.310),
+  (125.0, 0.297),
+  (130.0, 0.283),
+  (135.0, 0.269),
+  (140.0, 0.256),
+  (145.0, 0.243),
+)
+
+# Domain randomization range for e (sampled uniformly per episode) and the nominal
+# value used when DR is off (play mode, standalone scripts).
+RESTITUTION_RANGE: tuple[float, float] = (0.4, 0.7)
+NOMINAL_RESTITUTION: float = 0.55
+
+
+def restitution_to_damping(e: float) -> float:
+  """Look up the contact damping that gives restitution ``e`` (linear interpolation)."""
+  damping = [d for d, _ in RESTITUTION_CALIBRATION]
+  rest = [r for _, r in RESTITUTION_CALIBRATION]
+  # e decreases as damping increases, so reverse both for np.interp (needs ascending x).
+  return float(np.interp(e, rest[::-1], damping[::-1]))
+
+
+def ball_contact_solref(e: float) -> tuple[float, float]:
+  """Direct-mode solref (-stiffness, -damping) for the ball/paddle contact."""
+  return (-BALL_CONTACT_STIFFNESS, -restitution_to_damping(e))
+
+
+##
 # Collision config.
 ##
 
-# Keep elastic solref on paddle_blade_collision for crisp ball restitution (e ~= 0.80).
+# Ball <-> blade solref is set to NOMINAL_RESTITUTION here and randomized per episode
+# by the ``ball_restitution`` event. Both geoms get the same value because MuJoCo
+# mixes the two geoms' solref (equal priority).
 PADDLE_COLLISION = CollisionCfg(
   geom_names_expr=(".*_collision",),
   contype=1,
@@ -130,7 +234,7 @@ PADDLE_COLLISION = CollisionCfg(
     ".*_collision": (0.60,),
   },
   solref={
-    "paddle_blade_collision": (-12000.0, -15.0),
+    "paddle_blade_collision": ball_contact_solref(NOMINAL_RESTITUTION),
     ".*_collision": (0.005, 1.0),
   },
   solimp={
@@ -140,6 +244,16 @@ PADDLE_COLLISION = CollisionCfg(
     "paddle_blade_collision": 1,
     ".*": 0,
   },
+)
+
+# Ball collision: same structure as the XML; only solref is set to the nominal e.
+BALL_COLLISION = CollisionCfg(
+  geom_names_expr=("ping_pong_ball_collision",),
+  contype=1,
+  conaffinity=1,
+  condim=4,
+  priority=1,
+  solref=ball_contact_solref(NOMINAL_RESTITUTION),
 )
 
 ##
@@ -173,6 +287,7 @@ def get_ping_pong_ball_cfg() -> EntityCfg:
       lin_vel=(0.0, 0.0, 0.0),
       ang_vel=(0.0, 0.0, 0.0),
     ),
+    collisions=(BALL_COLLISION,),
     spec_fn=get_ping_pong_ball_spec,
   )
 

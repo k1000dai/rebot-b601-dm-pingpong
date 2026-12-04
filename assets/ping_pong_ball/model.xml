@@ -8,10 +8,14 @@
       </default>
       <default class="collision">
         <!-- ITTF 40+ ABS ping-pong ball: 40 mm diameter, 2.7 g mass.
-             Direct-mode solref (-12000, -15) yields consistent e ~= 0.80 at dt=0.0025s. -->
+             solref = (-stiffness, -damping) = the mjlab nominal (e = 0.55 in MuJoCo Warp;
+             CPU MuJoCo gives ~0.62 for the same values). Used as-is by the standalone
+             CPU scripts; in the mjlab env it is overwritten (BALL_COLLISION, randomized
+             per episode). Keep in sync with BALL_CONTACT_STIFFNESS and
+             RESTITUTION_CALIBRATION in rebot_b601_dm_constants.py. -->
         <geom group="3" contype="1" conaffinity="1" condim="4"
               priority="1" friction="0.45 0.002 0.0002"
-              solref="-12000 -15" solimp="0.95 0.99 0.0005"
+              solref="-30000 -59.3" solimp="0.95 0.99 0.0005"
               rgba="0.20 0.75 0.35 0.45"/>
       </default>
     </default>
@@ -27,8 +31,20 @@
     <body name="ping_pong_ball" childclass="ping_pong_ball">
       <geom name="ping_pong_ball_visual" class="visual" type="sphere"
             size="0.020" material="ping_pong_ball_orange_mat"/>
+      <!-- Air drag / Magnus lift via MuJoCo's ellipsoid fluid model (active only when
+           <option density> > 0; the mjlab scene sets it, see AIR_DENSITY).
+           fluidcoef = "blunt_drag slender_drag angular_drag kutta_lift magnus_lift".
+           - blunt_drag = Cd/2 = 0.25: MuJoCo uses F = rho*A*C_blunt*|v|*v, the textbook
+             form is F = 1/2*rho*Cd*A*|v|*v, and a 40 mm ball at Re ~ 6e3 has Cd ~ 0.5.
+           - magnus_lift = 0.875: MuJoCo uses F = C*rho*V*(w x v), but its added-mass
+             term contributes -0.5*rho*V*(w x v) for a sphere, so the net coefficient
+             is C - 0.5 = 0.375. That net value matches the low-spin approximation
+             C_L ~ r*w/v (F = 1/2*rho*A*C_L*v^2), which gives 3/8.
+           - kutta_lift = 0 (no effect on a sphere); slender_drag only matters for
+             non-spherical shapes; angular_drag left at MuJoCo's default 1.5. -->
       <geom name="ping_pong_ball_collision" class="collision" type="sphere"
-            size="0.020" mass="0.0027"/>
+            size="0.020" mass="0.0027"
+            fluidshape="ellipsoid" fluidcoef="0.25 0.25 1.5 0 0.875"/>
     </body>
   </worldbody>
 </mujoco>

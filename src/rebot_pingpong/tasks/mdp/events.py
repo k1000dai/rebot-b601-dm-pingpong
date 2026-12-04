@@ -5,8 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
+import warp as wp
 
 from mjlab.entity import Entity
+from mjlab.managers.event_manager import requires_model_fields
+from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -48,3 +51,94 @@ def reset_ball_above_paddle(
 
   ball.write_root_link_pose_to_sim(pose, env_ids=env_ids)
   ball.write_root_link_velocity_to_sim(vel, env_ids=env_ids)
+
+
+def randomize_air_density(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  scale_range: tuple[float, float] = (0.6, 1.4),
+  nominal_density: float = 1.204,
+) -> None:
+  """Per-env domain randomization of the air drag strength.
+
+  The ball's drag (and Magnus lift) is proportional to ``density * coefficient``.
+  MuJoCo Warp stores the fluid coefficients once for all envs but the medium density
+  per env, so scaling the density per env is how we randomize "how strong air drag
+  is". The range covers uncertainty in Cd (~0.4-0.55), air density, and model error.
+
+  On the first call the scalar ``opt.density`` is replaced by a per-env array and the
+  CUDA graphs are re-captured (captured graphs keep pointers to the old array).
+  Later calls only write into that array in place, so no re-capture is needed.
+  """
+  sim = env.sim
+  opt = sim.wp_model.opt
+  if opt.density.shape[0] != env.num_envs:
+    current = float(opt.density.numpy()[0])
+    if current <= 0.0:
+      raise ValueError(
+        "Air density is 0 at model upload, so MuJoCo Warp disabled fluid forces. "
+        "Set it in the scene spec (SceneCfg.spec_fn=set_air_medium)."
+      )
+    opt.density = wp.full(
+      env.num_envs, current, dtype=wp.float32, device=sim.wp_device
+    )
+    sim.create_graph()
+
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device)
+  density = wp.to_torch(opt.density)
+  scale = torch.empty(len(env_ids), device=density.device).uniform_(*scale_range)
+  density[env_ids.to(density.device)] = nominal_density * scale
+
+
+@requires_model_fields("geom_solref")
+def randomize_ball_restitution(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  restitution_range: tuple[float, float],
+  calibration: tuple[tuple[float, float], ...],
+  stiffness: float,
+  ball_cfg: SceneEntityCfg,
+  paddle_cfg: SceneEntityCfg,
+) -> None:
+  """Per-env domain randomization of the ball <-> paddle coefficient of restitution.
+
+  A target ``e`` is drawn uniformly from ``restitution_range`` and converted to the
+  contact damping with the measured ``calibration`` table ((damping, e) pairs, see
+  ``scripts/verify_assets.py --calibrate``). The result ``(-stiffness, -damping)`` is
+  written to ``geom_solref`` of the geoms in ``ball_cfg`` and ``paddle_cfg`` (MuJoCo
+  mixes both geoms' solref, so they must agree). They are separate arguments (not a
+  tuple) because mjlab only resolves geom names for top-level SceneEntityCfg params.
+
+  ``@requires_model_fields`` makes mjlab allocate a separate ``geom_solref`` per env
+  before the CUDA graph is captured, so writing into it here needs no re-capture.
+  """
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device)
+  env_ids = env_ids.to(env.device, dtype=torch.long)
+  if len(env_ids) == 0:
+    return
+
+  # Calibration as ascending-e tensors for piecewise linear interpolation.
+  table = sorted(calibration, key=lambda de: de[1])
+  e_tab = torch.tensor([e for _, e in table], device=env.device)
+  d_tab = torch.tensor([d for d, _ in table], device=env.device)
+  lo, hi = restitution_range
+  if lo < e_tab[0] or hi > e_tab[-1]:
+    raise ValueError(
+      f"restitution_range {restitution_range} is outside the calibrated range "
+      f"[{e_tab[0]:.3f}, {e_tab[-1]:.3f}]. Extend RESTITUTION_CALIBRATION."
+    )
+
+  e = torch.empty(len(env_ids), device=env.device).uniform_(lo, hi)
+  k = torch.searchsorted(e_tab, e).clamp(1, len(e_tab) - 1)
+  w = (e - e_tab[k - 1]) / (e_tab[k] - e_tab[k - 1])
+  damping = d_tab[k - 1] + w * (d_tab[k] - d_tab[k - 1])
+
+  solref = env.sim.model.geom_solref  # (num_envs, ngeom, 2)
+  for cfg in (ball_cfg, paddle_cfg):
+    entity: Entity = env.scene[cfg.name]
+    geom_ids = entity.indexing.geom_ids[cfg.geom_ids]
+    for gid in geom_ids.tolist():
+      solref[env_ids, gid, 0] = -stiffness
+      solref[env_ids, gid, 1] = -damping

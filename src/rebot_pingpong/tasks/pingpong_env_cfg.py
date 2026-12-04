@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from mjlab.envs import ManagerBasedRlEnvCfg
-from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
@@ -20,10 +19,17 @@ from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.viewer import ViewerConfig
 
 from rebot_pingpong.robots.rebot_b601_dm_constants import (
+  AIR_DENSITY,
+  BALL_CONTACT_STIFFNESS,
+  DECIMATION,
   HOME_PADDLE_CENTER_POS,
   REBOT_B601_DM_ACTION_SCALE,
+  RESTITUTION_CALIBRATION,
+  RESTITUTION_RANGE,
+  SIM_TIMESTEP,
   get_ping_pong_ball_cfg,
   get_rebot_b601_dm_paddle_cfg,
+  set_air_medium,
 )
 from rebot_pingpong.tasks import mdp as pingpong_mdp
 
@@ -41,15 +47,22 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       func=velocity_mdp.joint_vel_rel,
       noise=Unoise(n_min=-0.25, n_max=0.25),
     ),
-    "ball_pos_rel_paddle": ObservationTermCfg(
-      func=pingpong_mdp.ball_pos_rel_paddle,
-      params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
-      noise=Unoise(n_min=-0.005, n_max=0.005),
-    ),
-    "ball_lin_vel": ObservationTermCfg(
-      func=pingpong_mdp.ball_lin_vel_base,
-      params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
-      noise=Unoise(n_min=-0.05, n_max=0.05),
+    # Ball position (relative to paddle) + velocity as the real camera pipeline
+    # reports them. The policy runs once per 90 Hz camera frame, so the observation
+    # is the ball state `latency` seconds ago (latency drawn per episode).
+    # PROVISIONAL latency_range: replace with the measured value (§10 of
+    # perception_architecture.md).
+    "ball_state_camera": ObservationTermCfg(
+      func=pingpong_mdp.ball_state_camera,
+      params={
+        "ball_name": "ball",
+        "asset_cfg": paddle_site_cfg,
+        "latency_range": (0.010, 0.030),
+      },
+      noise=Unoise(
+        n_min=(-0.005,) * 3 + (-0.05,) * 3,
+        n_max=(0.005,) * 3 + (0.05,) * 3,
+      ),
     ),
     "paddle_pos": ObservationTermCfg(
       func=pingpong_mdp.paddle_pos_base,
@@ -63,10 +76,25 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       func=pingpong_mdp.paddle_lin_vel_base,
       params={"asset_cfg": paddle_site_cfg},
     ),
-    "actions": ObservationTermCfg(func=velocity_mdp.last_action),
+    # The action actually sent to the motors (held one after a dropped frame).
+    "actions": ObservationTermCfg(
+      func=velocity_mdp.last_action, params={"action_name": "joint_pos"}
+    ),
   }
 
-  critic_terms = {**actor_terms}
+  # Asymmetric actor-critic: the critic is only used in training, so it may see the
+  # true, undelayed ball state. This makes value estimation easier.
+  critic_terms = {
+    name: term for name, term in actor_terms.items() if name != "ball_state_camera"
+  }
+  critic_terms["ball_pos_rel_paddle"] = ObservationTermCfg(
+    func=pingpong_mdp.ball_pos_rel_paddle,
+    params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
+  )
+  critic_terms["ball_lin_vel"] = ObservationTermCfg(
+    func=pingpong_mdp.ball_lin_vel_base,
+    params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
+  )
 
   observations = {
     "actor": ObservationGroupCfg(actor_terms, enable_corruption=not play),
@@ -74,15 +102,40 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   }
 
   actions: dict[str, ActionTermCfg] = {
-    "joint_pos": JointPositionActionCfg(
+    # The real policy runs once per camera frame, so the command interval is
+    # 1/90 s +- 1/360 s (one physics substep) and a lost frame skips one command.
+    # PROVISIONAL frame_drop_prob: replace with the measured drop rate.
+    "joint_pos": pingpong_mdp.CameraTriggeredJointPositionActionCfg(
       entity_name="robot",
       actuator_names=(".*",),
       scale=REBOT_B601_DM_ACTION_SCALE,
       use_default_offset=True,
+      max_trigger_delay_substeps=1,
+      frame_drop_prob=0.01,
     )
   }
 
   events = {
+    # Air drag strength per env (drag and Magnus both scale with density).
+    "air_density": EventTermCfg(
+      func=pingpong_mdp.randomize_air_density,
+      mode="reset",
+      params={"scale_range": (0.6, 1.4), "nominal_density": AIR_DENSITY},
+    ),
+    # Ball <-> paddle coefficient of restitution e ~ U(0.4, 0.7) per episode.
+    # e is converted to contact damping with a table measured at SIM_TIMESTEP by
+    # scripts/verify_assets.py, so it stays correct if dt changes (re-measure!).
+    "ball_restitution": EventTermCfg(
+      func=pingpong_mdp.randomize_ball_restitution,
+      mode="reset",
+      params={
+        "restitution_range": RESTITUTION_RANGE,
+        "calibration": RESTITUTION_CALIBRATION,
+        "stiffness": BALL_CONTACT_STIFFNESS,
+        "ball_cfg": SceneEntityCfg("ball", geom_names=("ping_pong_ball_collision",)),
+        "paddle_cfg": SceneEntityCfg("robot", geom_names=("paddle_blade_collision",)),
+      },
+    ),
     "reset_base": EventTermCfg(
       func=velocity_mdp.reset_root_state_uniform,
       mode="reset",
@@ -246,6 +299,7 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       num_envs=1,
       env_spacing=1.5,
       sensors=(ball_paddle_contact_cfg, arm_ground_collision_cfg),
+      spec_fn=set_air_medium,
     ),
     observations=observations,
     actions=actions,
@@ -264,14 +318,14 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       nconmax=40,
       njmax=400,
       mujoco=MujocoCfg(
-        timestep=0.0025,
+        timestep=SIM_TIMESTEP,
         iterations=10,
         ls_iterations=20,
         impratio=10,
         cone="elliptic",
       ),
     ),
-    decimation=4,  # 400 Hz physics / 4 = 100 Hz policy control
+    decimation=DECIMATION,  # 360 Hz physics / 4 = 90 Hz policy control
     episode_length_s=15.0,
   )
 

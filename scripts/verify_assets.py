@@ -3,9 +3,23 @@
 
 Tests:
   1. Standalone asset compilation (paddle, ball, combined robot+paddle).
-  2. Static drop restitution test (measures e = sqrt(h1 / h0) at dt=0.0025s).
-  3. 4-second closed-loop Jacobian-IK 'tonton' bouncing rollout with Damiao PD control.
-  4. Optional offscreen 2x2 preview render to inspect geometry, alignment, and colors.
+  2. Static drop restitution test (measures e = sqrt(h1 / h0) at the RL timestep,
+     SIM_TIMESTEP = 1/360 s): checks that RESTITUTION_CALIBRATION (damping -> e) still
+     matches the simulation, including the domain-randomization range ends.
+     IMPORTANT: e depends on the physics engine, not only on solref and dt. MuJoCo
+     Warp (GPU, used for RL training) gives ~0.07 lower e than CPU MuJoCo for the
+     same solref. So this test runs in the real mjlab training env (MuJoCo Warp),
+     one drop per parallel env. The CPU MuJoCo value is printed for reference only.
+  3. Pass-through check (MuJoCo Warp): the highest impact speed at which the paddle
+     still stops the ball.
+  4. 4-second closed-loop Jacobian-IK 'tonton' bouncing rollout with Damiao PD control.
+  5. Optional offscreen 2x2 preview render to inspect geometry, alignment, and colors.
+
+Usage:
+  uv run python scripts/verify_assets.py              # run all checks
+  uv run python scripts/verify_assets.py --calibrate  # re-measure the damping -> e
+      table; paste the printed table into RESTITUTION_CALIBRATION in
+      src/rebot_pingpong/robots/rebot_b601_dm_constants.py
 """
 
 from __future__ import annotations
@@ -16,6 +30,17 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+import torch
+
+from rebot_pingpong.robots.rebot_b601_dm_constants import (
+  BALL_CONTACT_STIFFNESS,
+  NOMINAL_RESTITUTION,
+  RESTITUTION_CALIBRATION,
+  RESTITUTION_RANGE,
+  SIM_TIMESTEP,
+  ball_contact_solref,
+  restitution_to_damping,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ROBOT_XML = PROJECT_ROOT / "assets" / "rebot_b601_dm_paddle" / "rebot_b601_dm_paddle.xml"
@@ -23,6 +48,9 @@ PADDLE_XML = PROJECT_ROOT / "assets" / "ping_pong_paddle" / "model.xml"
 BALL_XML = PROJECT_ROOT / "assets" / "ping_pong_ball" / "model.xml"
 
 HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=np.float64)
+BALL_RADIUS = 0.020
+CALIB_DROP_H = 0.25  # [m] -> impact ~2.2 m/s, similar to bouncing ~0.22 m high.
+CONTACT_GEOMS = ("ball/ping_pong_ball_collision", "robot/paddle_blade_collision")
 EFFECTIVE_INERTIAS = np.array([0.14148, 0.65426, 0.31247, 0.06536, 0.03205, 0.01077])
 EFFORT_LIMITS = np.array([28.0, 28.0, 28.0, 10.0, 10.0, 10.0])
 ARMATURES = np.array([0.032, 0.032, 0.032, 0.0018, 0.0018, 0.0018])
@@ -31,7 +59,7 @@ ARMATURES = np.array([0.032, 0.032, 0.032, 0.0018, 0.0018, 0.0018])
 def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
   """Compose a test scene (plane + reBot B601-DM with paddle + ping-pong ball) via MjSpec."""
   scene = mujoco.MjSpec()
-  scene.option.timestep = 0.0025
+  scene.option.timestep = SIM_TIMESTEP
   scene.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
   scene.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
   scene.option.impratio = 10.0
@@ -87,12 +115,31 @@ def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
   scene.attach(ball_spec, frame=ball_frame, prefix="ball/")
 
   model = scene.compile()
+  # Same nominal ball/blade contact as the mjlab env (BALL_COLLISION / PADDLE_COLLISION).
+  set_contact_solref(model, ball_contact_solref(NOMINAL_RESTITUTION))
   data = mujoco.MjData(model)
   return model, data
 
 
-def run_restitution_test(model: mujoco.MjModel, data: mujoco.MjData) -> float:
-  """Drop ball onto stationary paddle held at HOME_Q and measure bounce restitution."""
+def set_contact_solref(model: mujoco.MjModel, solref: tuple[float, float]) -> None:
+  """Write the same solref to the ball and the paddle blade (MuJoCo mixes both)."""
+  for name in CONTACT_GEOMS:
+    model.geom_solref[model.geom(name).id] = solref
+
+
+def measure_restitution(
+  model: mujoco.MjModel,
+  data: mujoco.MjData,
+  damping: float,
+  drop_h: float = CALIB_DROP_H,
+) -> tuple[float, bool]:
+  """Drop the ball onto the paddle held at HOME_Q and measure e = sqrt(h1 / h0).
+
+  Returns (e, passed_through). ``passed_through`` is True when the ball went through
+  the paddle instead of bouncing (contact too soft for this impact speed).
+  The test scene has no air, so all energy loss comes from the contact.
+  """
+  set_contact_solref(model, (-BALL_CONTACT_STIFFNESS, -damping))
   mujoco.mj_resetData(model, data)
   data.qpos[:6] = HOME_Q
   data.ctrl[:6] = HOME_Q
@@ -100,37 +147,189 @@ def run_restitution_test(model: mujoco.MjModel, data: mujoco.MjData) -> float:
 
   site_id = model.site("robot/paddle_center").id
   paddle_pos = data.site_xpos[site_id].copy()
-  drop_h = 0.25
-  ball_radius = 0.020
-
-  # Place ball directly above paddle_center
   ball_qpos_adr = model.joint("ball/ball_freejoint").qposadr[0]
+  ball_dof_adr = model.joint("ball/ball_freejoint").dofadr[0]
   data.qpos[ball_qpos_adr : ball_qpos_adr + 3] = [
     paddle_pos[0],
     paddle_pos[1],
-    paddle_pos[2] + ball_radius + drop_h,
+    paddle_pos[2] + BALL_RADIUS + drop_h,
   ]
   data.qpos[ball_qpos_adr + 3 : ball_qpos_adr + 7] = [1, 0, 0, 0]
   mujoco.mj_forward(model, data)
 
-  hit = False
+  # Phases: falling -> touched paddle -> rising -> apex (stop when vz turns negative).
+  touched = rising = False
   max_rebound_h = 0.0
-  for _ in range(int(1.2 / model.opt.timestep)):
+  min_rel_h = math.inf
+  for _ in range(int(2.0 / model.opt.timestep)):
     data.ctrl[:6] = HOME_Q
     mujoco.mj_step(model, data)
-    ball_z = float(data.qpos[ball_qpos_adr + 2])
-    pad_z = float(data.site_xpos[site_id, 2])
-    rel_h = ball_z - (pad_z + ball_radius)
-    if not hit and rel_h < 0.01:
-      hit = True
-    elif hit:
+    rel_h = float(data.qpos[ball_qpos_adr + 2] - data.site_xpos[site_id, 2]) - BALL_RADIUS
+    vz = float(data.qvel[ball_dof_adr + 2])
+    min_rel_h = min(min_rel_h, rel_h)
+    if not touched:
+      touched = rel_h < 0.0
+      continue
+    if vz > 0.0:
+      rising = True
+    if rising:
       max_rebound_h = max(max_rebound_h, rel_h)
-      if data.qvel[model.joint("ball/ball_freejoint").dofadr[0] + 2] < -0.05 and max_rebound_h > 0.05:
+      if vz < 0.0:
         break
 
-  restitution = math.sqrt(max(max_rebound_h, 0.0) / drop_h)
-  print(f"[Restitution Test] drop_h={drop_h:.3f}m -> rebound_h={max_rebound_h:.3f}m -> e={restitution:.3f}")
-  return restitution
+  # Ball center went below the blade (blade is 10 mm thick): it went through.
+  passed_through = min_rel_h < -(BALL_RADIUS + 0.005)
+  e = 0.0 if passed_through else math.sqrt(max(max_rebound_h, 0.0) / drop_h)
+  return e, passed_through
+
+
+def measure_restitution_mjwarp(
+  dampings: np.ndarray, drop_hs: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+  """Same drop test as ``measure_restitution`` but in the mjlab training env.
+
+  Env i uses contact damping ``dampings[i]`` and drop height ``drop_hs[i]``; all envs
+  run in parallel. Returns (e, passed_through) arrays.
+  """
+  import warp as wp
+
+  from mjlab.envs import ManagerBasedRlEnv
+
+  from rebot_pingpong.tasks import rebot_b601_dm_pingpong_env_cfg
+
+  n = len(dampings)
+  cfg = rebot_b601_dm_pingpong_env_cfg(play=True)
+  cfg.scene.num_envs = n
+  # The ball must not trigger a reset, and the arm must start exactly at HOME.
+  for name in ("ball_dropped", "ball_out_of_bounds"):
+    cfg.terminations.pop(name)
+  cfg.events["reset_robot_joints"].params["position_range"] = (0.0, 0.0)
+  device = "cuda:0" if torch.cuda.is_available() else "cpu"
+  env = ManagerBasedRlEnv(cfg, device=device)
+  try:
+    env.reset()
+    # No air: all energy loss comes from the contact (density is per env after the
+    # air-density event ran at reset).
+    wp.to_torch(env.sim.wp_model.opt.density)[:] = 0.0
+    ball, robot = env.scene["ball"], env.scene["robot"]
+    geom_ids = (
+      int(ball.indexing.geom_ids[ball.find_geoms("ping_pong_ball_collision")[0][0]]),
+      int(robot.indexing.geom_ids[robot.find_geoms("paddle_blade_collision")[0][0]]),
+    )
+    damping_t = torch.as_tensor(dampings, dtype=torch.float32, device=device)
+    for gid in geom_ids:  # Overwrite what the restitution DR event sampled.
+      env.sim.model.geom_solref[:, gid, 0] = -BALL_CONTACT_STIFFNESS
+      env.sim.model.geom_solref[:, gid, 1] = -damping_t
+
+    # Let the PD controller settle the paddle at HOME (action 0 = default joint pos).
+    action = torch.zeros(n, env.action_manager.total_action_dim, device=device)
+    for _ in range(90):
+      env.step(action)
+
+    site = robot.find_sites("paddle_center")[0]
+    paddle_pos = robot.data.site_pos_w[:, site].squeeze(1).clone()
+    drop_h = torch.as_tensor(drop_hs, dtype=torch.float32, device=device)
+    ball_pos = paddle_pos.clone()
+    ball_pos[:, 2] += BALL_RADIUS + drop_h
+    quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=device).expand(n, 4)
+    ball.write_root_link_pose_to_sim(torch.cat([ball_pos, quat], dim=-1))
+    ball.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=device))
+    env.sim.forward()
+
+    touched = torch.zeros(n, dtype=torch.bool, device=device)
+    rising, done = touched.clone(), touched.clone()
+    max_rebound_h = torch.zeros(n, device=device)
+    min_rel_h = torch.full((n,), math.inf, device=device)
+    for _ in range(int(2.0 / env.physics_dt)):
+      env.sim.step()
+      vz = ball.data.root_link_lin_vel_w[:, 2]
+      pad_z = robot.data.site_pos_w[:, site].squeeze(1)[:, 2]
+      rel_h = ball.data.root_link_pos_w[:, 2] - pad_z - BALL_RADIUS
+      # Envs that already reached the rebound apex keep simulating (the ball bounces
+      # on and may roll off the paddle), so stop recording them.
+      min_rel_h = torch.where(done, min_rel_h, torch.minimum(min_rel_h, rel_h))
+      touched |= rel_h < 0.0
+      rising |= touched & (vz > 0.0)
+      active = rising & ~done
+      max_rebound_h = torch.where(active, torch.maximum(max_rebound_h, rel_h), max_rebound_h)
+      done |= rising & (vz < 0.0)
+      if bool(done.all()):
+        break
+
+    passed_through = min_rel_h < -(BALL_RADIUS + 0.005)
+    e = torch.sqrt(max_rebound_h.clamp(min=0.0) / drop_h)
+    e = torch.where(passed_through, torch.zeros_like(e), e)
+    return e.cpu().numpy(), passed_through.cpu().numpy()
+  finally:
+    env.close()
+
+
+CALIB_DAMPINGS = np.arange(15.0, 150.0, 5.0)
+
+
+def run_calibration() -> None:
+  """Sweep the contact damping (one per env) and print a (damping, e) table."""
+  e, through = measure_restitution_mjwarp(
+    CALIB_DAMPINGS, np.full(len(CALIB_DAMPINGS), CALIB_DROP_H)
+  )
+  print(
+    f"[Calibrate] MuJoCo Warp, dt={SIM_TIMESTEP:.6f}s, "
+    f"stiffness={BALL_CONTACT_STIFFNESS:.0f}, drop_h={CALIB_DROP_H}m"
+  )
+  print("RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (")
+  for damping, e_i, t_i in zip(CALIB_DAMPINGS, e, through):
+    note = "  # passed through!" if t_i else ""
+    print(f"  ({damping:.1f}, {e_i:.3f}),{note}")
+  print(")")
+
+
+def run_restitution_test(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+  """Check that the stored calibration table still matches the training simulation."""
+  targets = (RESTITUTION_RANGE[0], NOMINAL_RESTITUTION, RESTITUTION_RANGE[1])
+  table_d = np.array([d for d, _ in RESTITUTION_CALIBRATION])
+  table_e = np.array([e for _, e in RESTITUTION_CALIBRATION])
+  target_d = np.array([restitution_to_damping(t) for t in targets])
+  dampings = np.concatenate([table_d, target_d])
+  e, _ = measure_restitution_mjwarp(dampings, np.full(len(dampings), CALIB_DROP_H))
+  e_table, e_target = e[: len(table_d)], e[len(table_d) :]
+
+  print(f"[Restitution Test] MuJoCo Warp, dt={SIM_TIMESTEP:.6f}s, drop_h={CALIB_DROP_H}m")
+  for d, et, em in zip(table_d, table_e, e_table):
+    print(f"  damping={d:5.1f}: table e={et:.3f}, measured e={em:.3f}")
+  worst = float(np.max(np.abs(e_table - table_e)))
+  assert worst <= 0.01, (
+    f"Calibration table is stale (max error {worst:.3f}). "
+    "Run with --calibrate and update RESTITUTION_CALIBRATION."
+  )
+
+  # The values the domain randomization actually uses (interpolated) must be right too.
+  for t, d, em in zip(targets, target_d, e_target):
+    e_cpu, _ = measure_restitution(model, data, float(d))
+    print(
+      f"  target e={t:.3f} -> damping={d:5.1f} -> measured e={em:.3f} "
+      f"(CPU MuJoCo, reference only: {e_cpu:.3f})"
+    )
+    assert abs(em - t) <= 0.02, f"target e={t} but measured e={em:.3f}"
+
+
+def run_pass_through_test() -> None:
+  """Report the impact speed at which the ball starts to go through the paddle.
+
+  The contact is a spring: a faster ball sinks deeper into the paddle. Once its center
+  passes the middle of the 10 mm blade, MuJoCo pushes it out the *other* side.
+  """
+  targets = (RESTITUTION_RANGE[0], NOMINAL_RESTITUTION, RESTITUTION_RANGE[1])
+  heights = np.arange(0.10, 1.51, 0.05)
+  dampings = np.repeat([restitution_to_damping(t) for t in targets], len(heights))
+  drop_hs = np.tile(heights, len(targets))
+  _, through = measure_restitution_mjwarp(dampings, drop_hs)
+  through = through.reshape(len(targets), len(heights))
+
+  print("[Pass-through Test] MuJoCo Warp, paddle held still, increasing drop height")
+  for t, row in zip(targets, through):
+    ok = heights[: int(np.argmax(row))] if row.any() else heights
+    v = math.sqrt(2.0 * 9.81 * ok[-1]) if len(ok) else 0.0
+    print(f"  e={t:.2f}: bounces correctly up to impact speed ~{v:.1f} m/s")
 
 
 def run_tonton_demo(model: mujoco.MjModel, data: mujoco.MjData, duration_s: float = 4.0) -> int:
@@ -252,7 +451,16 @@ def render_preview(model: mujoco.MjModel, data: mujoco.MjData, out_path: Path) -
 def main() -> None:
   parser = argparse.ArgumentParser()
   parser.add_argument("--render", type=Path, default=None, help="Optional PNG output path.")
+  parser.add_argument(
+    "--calibrate",
+    action="store_true",
+    help="Measure the damping -> restitution table and print it, then exit.",
+  )
   args = parser.parse_args()
+
+  if args.calibrate:
+    run_calibration()
+    return
 
   # 1. Standalone asset compilation check
   for path in (PADDLE_XML, BALL_XML, ROBOT_XML):
@@ -261,14 +469,17 @@ def main() -> None:
 
   # 2. Scene physics & bounce restitution test
   model, data = build_test_scene()
-  e = run_restitution_test(model, data)
-  assert 0.65 <= e <= 0.92, f"Unexpected restitution e={e:.3f}"
+  run_restitution_test(model, data)
 
-  # 3. Closed-loop multi-bounce 'tonton' demo
+  # 3. How fast can the ball hit the paddle before the contact fails?
+  run_pass_through_test()
+
+  # 4. Closed-loop multi-bounce 'tonton' demo (nominal restitution)
+  set_contact_solref(model, ball_contact_solref(NOMINAL_RESTITUTION))
   bounces = run_tonton_demo(model, data, duration_s=4.0)
   assert bounces >= 4, f"Expected >= 4 bounces in 4s demo, got {bounces}"
 
-  # 4. Optional preview image
+  # 5. Optional preview image
   if args.render is not None:
     render_preview(model, data, args.render)
 
