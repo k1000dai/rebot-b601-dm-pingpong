@@ -18,5 +18,13 @@ dependencies = [
 [project.entry-points."mjlab.tasks"]
 rebot_pingpong = "rebot_pingpong"
 
+[project.optional-dependencies]
+real = [
+    "motorbridge>=0.6.1",
+    "opencv-contrib-python>=5.1.0.95",
+    "pyrealsense2>=2.59.2.11152",
+    "pyyaml>=6.0.4",
+]
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/rebot_pingpong"]
+packages = ["src/rebot_pingpong", "src/rebot_pingpong_real"]

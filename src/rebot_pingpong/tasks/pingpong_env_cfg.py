@@ -52,17 +52,23 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     # is the ball state `latency` seconds ago (latency drawn per episode).
     # PROVISIONAL latency_range: replace with the measured value (§10 of
     # perception_architecture.md).
+    # Measurement error (see ball_state_camera): position ~2.8 cm std in total
+    # = 2 cm episode-constant bias (calibration) + 2 cm slowly drifting fit error.
+    # The velocity error (0.2 m/s) is the matching parabola-fit error and is
+    # correlated with the position fit error. Off in play mode (like corruption).
+    # PROVISIONAL: replace with the B-4 measurement (perception_architecture.md §10).
     "ball_state_camera": ObservationTermCfg(
       func=pingpong_mdp.ball_state_camera,
       params={
         "ball_name": "ball",
         "asset_cfg": paddle_site_cfg,
         "latency_range": (0.010, 0.030),
+        "pos_bias_std": 0.0 if play else 0.02,
+        "pos_noise_std": 0.0 if play else 0.02,
+        "vel_noise_std": 0.0 if play else 0.2,
+        "pos_vel_noise_corr": 0.85,
+        "noise_corr_time": 0.1,
       },
-      noise=Unoise(
-        n_min=(-0.005,) * 3 + (-0.05,) * 3,
-        n_max=(0.005,) * 3 + (0.05,) * 3,
-      ),
     ),
     "paddle_pos": ObservationTermCfg(
       func=pingpong_mdp.paddle_pos_base,

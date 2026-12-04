@@ -1,0 +1,194 @@
+"""Check that the mono sensor + depth detect a MOVING ping-pong ball (real camera data).
+
+Runs the real perception pipeline (M1 -> M4, the same code as on the robot) on a
+.bag recorded with scripts/record_realsense.py, and saves:
+
+  <out>.mp4         every frame with the detection drawn on it (see the legend in
+                    src/rebot_pingpong_real/perception/visualize.py)
+  <out>_frames.csv  one row per frame (detection, 3D position, fit, timings)
+  <out>_summary.json + printed summary (detection rate, depth holes, timings...)
+
+The first --bg-frames frames of the recording must NOT contain the ball: they become
+the background model (as at robot start-up).
+
+Usage:
+  uv run python scripts/test_ball_detection.py --bag recordings/drop_01.bag \
+      --extrinsics configs/extrinsics.yaml
+  # without extrinsics: detection and camera-frame 3D only (the parabola fit
+  # needs the world frame to know where "down" is)
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from collections import Counter
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from rebot_pingpong_real.calibration.extrinsics import Extrinsics
+from rebot_pingpong_real.config import load_config
+from rebot_pingpong_real.perception.camera import RealSenseCamera
+from rebot_pingpong_real.perception.pipeline import PerceptionPipeline
+from rebot_pingpong_real.perception.visualize import OverlayRenderer
+
+
+def _pct(x: list[float], q: float) -> float | None:
+  return float(np.percentile(x, q)) if x else None
+
+
+def main() -> None:
+  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  ap.add_argument("--bag", required=True, type=Path)
+  ap.add_argument("--config", type=Path, default=None)
+  ap.add_argument("--extrinsics", type=Path, default=None)
+  ap.add_argument("--out", type=Path, default=None, help="Output prefix (default: next to the bag)")
+  ap.add_argument("--bg-frames", type=int, default=None, help="Default: control.background_frames")
+  ap.add_argument("--video-fps", type=float, default=30.0,
+                  help="Playback speed of the mp4 (90 = real time, 30 = 3x slow motion)")
+  ap.add_argument("--depth-max", type=float, default=2.0, help="Depth color range max [m]")
+  ap.add_argument("--threshold", type=int, default=None, help="Override detector.brightness_threshold")
+  args = ap.parse_args()
+
+  cfg = load_config(args.config)
+  if args.threshold is not None:
+    cfg.detector.brightness_threshold = args.threshold
+  n_bg = args.bg_frames if args.bg_frames is not None else cfg.control.background_frames
+  out = args.out if args.out is not None else args.bag.with_suffix("")
+  out.parent.mkdir(parents=True, exist_ok=True)
+  extr = Extrinsics.load(args.extrinsics) if args.extrinsics else None
+  if extr is None:
+    print("[test] no extrinsics: 3D is in the camera frame; ignore the fit (valid/vel).")
+
+  cam = RealSenseCamera(cfg.camera, bag_path=args.bag)
+  cam.start()
+  print(f"[test] intrinsics: {cam.intrinsics}")
+  bg = cam.read_many(n_bg)
+  if len(bg) < n_bg:
+    raise SystemExit(f"Recording too short for {n_bg} background frames.")
+  pipe = PerceptionPipeline(cfg, cam.intrinsics, extr)
+  pipe.build_background(bg)
+  pipe.detector.debug_masks = True  # Foreground panel in the video (adds ~0.5 ms).
+  renderer = OverlayRenderer(cfg.detector.min_range_m, args.depth_max)
+
+  video_path = out.with_suffix(".mp4")
+  writer = None
+  rows: list[dict] = []
+  frame_numbers: list[int] = [f.frame_number for f in bg]
+  timings: dict[str, list[float]] = {}
+  rejects: Counter[str] = Counter()
+  sources: Counter[str] = Counter()
+  ratios: list[float] = []
+  residuals: list[np.ndarray] = []
+  n_hit = n_anomaly = n_valid = 0
+
+  try:
+    while (frame := cam.read()) is not None:
+      res = pipe.process(frame)
+      frame_numbers.append(frame.frame_number)
+      for k, v in res.timings_ms.items():
+        timings.setdefault(k, []).append(v)
+      det, obs, st = res.detection, res.observation, res.state
+      if res.reject_reason:
+        rejects[res.reject_reason] += 1
+      if obs is not None:
+        sources[obs.source] += 1
+      if det is not None and det.z_depth is not None:
+        ratios.append(det.diameter_px / pipe.detector.expected_diameter_px(det.z_depth))
+      if st.valid:
+        n_valid += 1
+        if obs is not None:
+          residuals.append(obs.p_world - st.pos)
+      n_hit += int(st.hit_event)
+      n_anomaly += int(st.anomaly_event)
+
+      img = renderer.render(res, pipe.detector.debug)
+      if writer is None:
+        h, w = img.shape[:2]
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), args.video_fps, (w, h))
+      writer.write(img)
+
+      rows.append({
+        "frame_number": frame.frame_number,
+        "t_capture": f"{frame.t_capture:.6f}",
+        "detected": int(det is not None),
+        "u": f"{det.u:.2f}" if det else "",
+        "v": f"{det.v:.2f}" if det else "",
+        "diameter_px": f"{det.diameter_px:.2f}" if det else "",
+        "circularity": f"{det.circularity:.3f}" if det else "",
+        "z_depth": f"{det.z_depth:.4f}" if det and det.z_depth is not None else "",
+        "n_depth_px": det.n_depth_pixels if det else "",
+        "z_size": f"{obs.z_size:.4f}" if obs else "",
+        "source": obs.source if obs else "",
+        "reject": res.reject_reason,
+        "obs_x": f"{obs.p_world[0]:.4f}" if obs else "",
+        "obs_y": f"{obs.p_world[1]:.4f}" if obs else "",
+        "obs_z": f"{obs.p_world[2]:.4f}" if obs else "",
+        "valid": int(st.valid),
+        "segment": st.segment_id,
+        "hit": int(st.hit_event),
+        "status": st.status,
+        "pos_x": f"{st.pos[0]:.4f}", "pos_y": f"{st.pos[1]:.4f}", "pos_z": f"{st.pos[2]:.4f}",
+        "vel_x": f"{st.vel[0]:.4f}", "vel_y": f"{st.vel[1]:.4f}", "vel_z": f"{st.vel[2]:.4f}",
+        "t_total_ms": f"{res.timings_ms['total']:.3f}",
+      })
+  finally:
+    cam.stop()
+    if writer is not None:
+      writer.release()
+
+  if not rows:
+    raise SystemExit("No frames after the background.")
+
+  with open(f"{out}_frames.csv", "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+    w.writeheader()
+    w.writerows(rows)
+
+  # Frames missed while tracking: frames without detection between two detections
+  # less than 10 frames apart (i.e. the ball was most likely in view).
+  det_idx = [i for i, r in enumerate(rows) if r["detected"]]
+  missed_tracking = sum(b - a - 1 for a, b in zip(det_idx, det_idx[1:]) if 1 < b - a <= 10)
+  tracked_span = sum(b - a for a, b in zip(det_idx, det_idx[1:]) if b - a <= 10)
+  gaps = np.diff(frame_numbers)
+  n = len(rows)
+  n_det = len(det_idx)
+  res_arr = np.array(residuals) if residuals else np.zeros((0, 3))
+  summary = {
+    "bag": str(args.bag),
+    "frames_processed": n,
+    "background_frames": n_bg,
+    "frames_lost_in_recording": int(np.sum(np.maximum(gaps - 1, 0))),
+    "detected_frames": n_det,
+    "detected_rate_all_frames": n_det / n,
+    "missed_while_tracking": int(missed_tracking),
+    "missed_while_tracking_rate": missed_tracking / tracked_span if tracked_span else None,
+    "observations_by_source": dict(sources),
+    "depth_missing_rate_of_detections": sources.get("size", 0) / n_det if n_det else None,
+    "rejected_in_3d": dict(rejects),
+    "diameter_ratio_measured_over_expected": {
+      "p10": _pct(ratios, 10), "median": _pct(ratios, 50), "p90": _pct(ratios, 90),
+    },
+    "valid_frames": n_valid,
+    "hits": n_hit,
+    "anomalies": n_anomaly,
+    "segments": rows[-1]["segment"],
+    "fit_residual_rms_m": res_arr.std(axis=0).tolist() if len(res_arr) else None,
+    "timing_ms": {k: {"median": _pct(v, 50), "p99": _pct(v, 99), "max": max(v)} for k, v in timings.items()},
+    "mid_exposure_timestamp": cam.mid_exposure_supported,
+    "world_frame": extr is not None,
+  }
+  with open(f"{out}_summary.json", "w") as f:
+    json.dump(summary, f, indent=2)
+
+  print(json.dumps(summary, indent=2))
+  print(f"[test] video   : {video_path}  ({args.video_fps:g} fps; recording is {cfg.camera.fps} fps)")
+  print(f"[test] frames  : {out}_frames.csv")
+  print(f"[test] summary : {out}_summary.json")
+
+
+if __name__ == "__main__":
+  main()

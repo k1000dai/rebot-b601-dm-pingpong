@@ -1,0 +1,20 @@
+# ChArUco ボードの仕様と置き場所（docs/calibration_guide.md）
+
+board:
+  squares_x: 6
+  squares_y: 4
+  square_length_m: 0.040     # ★印刷したボードのマスを定規で測った値に書き換える
+  marker_length_m: 0.030     # ★マーカー（黒い四角の中の模様）の一辺を測った値
+  dictionary: DICT_4X4_50
+
+placement:
+  # face_up: 机などに「印刷面を上にして」水平に置いた場合
+  mode: face_up
+  # ボードの ORIGIN（印刷の丸印の角）の位置。ロボットのベース座標 [m]
+  #   x: ロボットの正面方向、y: ロボットから見て左、z: 鉛直上向き（ベースの取り付け面が 0）
+  origin_xyz_m: [0.30, -0.08, 0.0]
+  # ボードの「+x」矢印の向き。ロボットの +x 軸から +y 軸へ回る向きの角度 [deg]
+  #   0 = 矢印がロボットの正面方向を向く
+  x_axis_yaw_deg: 0.0
+  # matrix: 壁に貼るなど水平でない場合は、mode: matrix にして 4x4 行列を直接書く
+  T_world_board: null

@@ -1,0 +1,106 @@
+# 実機（カメラ・知覚・方策・モータ）の設定ファイル
+# 書いていない項目は src/rebot_pingpong_real/config.py の既定値になります。
+# 書き間違えた項目名はエラーになります（黙って既定値が使われることはありません）。
+# 「§」は perception_architecture.md の節番号です。
+
+camera:                      # D435（§2.1）
+  serial: null               # 複数台つなぐときはシリアル番号を書く
+  width: 848
+  height: 480
+  fps: 90
+  emitter_enabled: false     # IRプロジェクタ。OFF が基本方針（P3）
+  visual_preset: high_accuracy
+  auto_exposure: false
+  exposure_us: 1000          # 露光 [µs]。暗ければ増やす（B-6 の実験で決める）
+  gain: null                 # null = 今の値のまま（D435 は 16〜248）
+  global_time: true          # カメラの時刻を PC の時計にそろえる
+  mid_exposure_timestamp: true
+  drain_to_latest: true      # 処理が遅れたら、たまったフレームを飛ばして最新を使う
+  frame_timeout_ms: 1000
+
+detector:                    # M1：2D検出（§3）
+  ball_diameter_m: 0.040
+  min_range_m: 0.20
+  max_range_m: 3.0
+  bg_margin_m: 0.05          # 背景よりこれだけ手前なら「前景」
+  brightness_threshold: 120  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
+  depth_missing_path: true   # 深度が抜けた明るい画素からも候補を作る（§3.3）
+  depth_missing_min_bg_diff: 40
+  open_kernel_px: 3
+  close_kernel_px: 5
+  min_area_px: 12
+  min_circularity: 0.55
+  ellipse_aspect_for_minor_axis: 1.25
+  size_ratio_range: [0.6, 1.6]
+  depth_edge_erode_px: 2
+  min_depth_pixels: 5
+
+localizer:                   # M2：3D化（§4）
+  pixel_sigma: 0.5
+  disparity_sigma_px: 0.08
+  stereo_baseline_m: 0.050
+  depth_sigma_floor_m: 0.002
+  diameter_sigma_px: 1.0
+  depth_size_max_sigma: 3.0
+  depth_size_abs_tol_m: 0.02
+  allow_size_only: true
+
+estimator:                   # M4：放物線フィットとヒット検出（§5）
+  gravity: 9.80
+  n_max: 15                  # フィットに使う点の数（B-4 で決める）
+  n_min: 4
+  outlier_mahalanobis: 3.0
+  model_sigma_m: 0.003
+  max_speed_m_s: 8.0
+  hit_confirm_count: 2
+  hit_window_s: 0.05
+  hit_normal_margin_m: 0.02
+  hit_edge_margin_m: 0.01
+  racket_half_extent_m: [0.0595, 0.055]
+  candidate_substeps: 4
+  max_gap_s: 0.10
+  post_anomaly_invalid_s: 0.05
+
+policy:
+  device: cpu                # cpu / cuda（D-1 の計測で速い方を選ぶ）
+  num_threads: 1
+
+control:
+  background_frames: 90      # 背景を作るフレーム数（ボールなし・アームは HOME）
+  stop_after_lost_s: 1.0     # ボールがこれだけ見えないと方策を止めて HOME へ戻す
+  home_ramp_s: 1.0
+  motor_ready_timeout_s: 60.0
+
+motors:
+  backend: motorbridge       # motorbridge（実機）/ fake（アームなしの動作確認）
+  serial_port: /dev/ttyACM0
+  baud: 921600
+  # 制御モード（docs/real_robot_guide.md の「ゲインの注意」を読むこと）
+  #   mit     : モータ内の PD。シミュレーションと同じ式。ただし kd は 5 まで
+  #   pos_vel : モータ内の位置・速度制御。シミュレーションの PD を C-1 の実験で合わせる必要あり
+  mode: mit
+  mit_kp: null               # null = 学習した環境（params/env.yaml）のゲイン
+  mit_kd: null               #        joint1〜3 は LeRobot と同じ kp=45, kd=5（MIT の上限内）
+  mit_kp_max: 500.0
+  mit_kd_max: 5.0
+  pos_vel_vlim: [5.0, 5.0, 5.0, 3.0, 3.0, 3.0]
+  # 関節とモータの対応。q_motor = direction * q_joint + offset_rad
+  # direction / offset_rad は scripts/check_joints.py で必ず確認すること
+  joints:
+    - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: "4340P", direction: 1, offset_rad: 0.0}
+    - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: "4340P", direction: 1, offset_rad: 0.0}
+    - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: "4340P", direction: 1, offset_rad: 0.0}
+    - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", direction: 1, offset_rad: 0.0}
+    - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", direction: 1, offset_rad: 0.0}
+    - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", direction: 1, offset_rad: 0.0}
+  loop_hz: 500.0             # モータ通信のループ周期（6軸でどこまで出るかは要計測）
+  poll_feedback: false
+  watchdog_timeout_s: 0.05   # 方策の指令がこれだけ途切れたら、その場で止める
+  feedback_timeout_s: 0.05
+  max_target_step_rad: 0.5   # 1回の指令で目標が動ける上限（安全装置）
+  joint_limit_margin_rad: 0.05
+  startup_limit_tolerance_rad: 0.2
+  homing_speed_rad_s: 0.3
+  rest_pose: null            # 終了時に戻る姿勢。null = HOME。脱力しても安全な姿勢にすること
+  disable_on_exit: true
+  log_max_s: 600.0

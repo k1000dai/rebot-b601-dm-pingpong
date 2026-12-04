@@ -88,9 +88,26 @@ DM_4310 = ElectricActuator(
   effort_limit=10.0,
 )
 
-# Dynamic bouncing requires crisp response (~4 Hz closed-loop natural frequency).
+# PD gains (kp = stiffness, kd = damping). They must be sendable to the real motors:
+# Damiao MIT mode encodes kp in [0, 500] and kd in [0, 5] (12-bit fields of the CAN
+# frame), so anything above is silently clipped by the motor protocol.
+#
+# Wrist (joint4-6): designed from a target closed-loop response,
+#   kp = I * wn^2, kd = 2 * zeta * I * wn  (wn = 4 Hz, zeta = 1 at HOME_KEYFRAME).
+# These are within the MIT limits.
 NATURAL_FREQ = 4.0 * 2.0 * math.pi  # [rad/s]
 DAMPING_RATIO = 1.0
+
+# Shoulder/elbow (joint1-3): the same design would need kd = 7.1 / 32.9 / 15.7, above
+# the MIT limit. Use the LeRobot reBot B601-DM follower defaults instead, which were
+# tried on the real arm with lerobot-teleoperate (LeRobot sets kd = 12, which the
+# protocol clips to 5). Linear 1-joint model at HOME: zeta = 0.99 / 0.46 / 0.67,
+# wn = 2.8 / 1.3 / 1.9 Hz.
+MIT_SAFE_GAINS: dict[str, tuple[float, float]] = {
+  "joint1": (45.0, 5.0),
+  "joint2": (45.0, 5.0),
+  "joint3": (45.0, 5.0),
+}
 
 _ARM_JOINTS: dict[str, ElectricActuator] = {
   "joint1": DM_4340,
@@ -101,11 +118,19 @@ _ARM_JOINTS: dict[str, ElectricActuator] = {
   "joint6": DM_4310,
 }
 
+
+def _pd_gains(name: str) -> tuple[float, float]:
+  if name in MIT_SAFE_GAINS:
+    return MIT_SAFE_GAINS[name]
+  inertia = EFFECTIVE_INERTIAS[name]
+  return inertia * NATURAL_FREQ**2, 2.0 * DAMPING_RATIO * inertia * NATURAL_FREQ
+
+
 ARM_ACTUATORS = tuple(
   BuiltinPositionActuatorCfg(
     target_names_expr=(name,),
-    stiffness=EFFECTIVE_INERTIAS[name] * NATURAL_FREQ**2,
-    damping=2.0 * DAMPING_RATIO * EFFECTIVE_INERTIAS[name] * NATURAL_FREQ,
+    stiffness=_pd_gains(name)[0],
+    damping=_pd_gains(name)[1],
     effort_limit=motor.effort_limit,
     armature=motor.reflected_inertia,
   )
@@ -292,11 +317,13 @@ def get_ping_pong_ball_cfg() -> EntityCfg:
   )
 
 
-# Action scale (rad per unit policy output) tuned for fast yet stable paddle control.
+# Action scale (rad per unit policy output). target = HOME + scale * action.
+# joint1-3 have low kp (45), so the target must lead the joint more to produce the
+# same torque: 0.5 keeps the action needed for a ~0.9 m/s paddle stroke around 1.7.
 REBOT_B601_DM_ACTION_SCALE: dict[str, float] = {
-  "joint1": 0.35,
-  "joint2": 0.35,
-  "joint3": 0.35,
+  "joint1": 0.50,
+  "joint2": 0.50,
+  "joint3": 0.50,
   "joint4": 0.50,
   "joint5": 0.50,
   "joint6": 0.50,

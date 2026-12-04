@@ -103,6 +103,21 @@ class ball_state_camera:
 
   The ball state at the capture time is linearly interpolated from a history of
   policy-rate samples (error g*dt^2/8 < 0.2 mm in free flight at 90 Hz).
+
+  Measurement error (added to the delayed state, per axis, Gaussian):
+
+  - ``pos_bias_std``: position offset that is constant for the whole episode
+    (camera extrinsic calibration error, depth scale error).
+  - ``pos_noise_std`` / ``vel_noise_std``: error of the parabola fit. The real
+    pipeline fits a sliding window of frames, so consecutive outputs share most of
+    their data and the error drifts slowly instead of jumping every frame. This is
+    modeled as an AR(1) process with correlation time ``noise_corr_time``.
+  - ``pos_vel_noise_corr``: correlation between the position and velocity fit errors.
+    For a least-squares line fit evaluated at the newest frame, both errors come from
+    the same residuals: with N = 15 frames at 90 Hz, corr ~ 0.85 and
+    sigma_v / sigma_p ~ 11 1/s (so 2 cm <-> ~0.2 m/s).
+
+  All zero = no noise (used in play mode).
   """
 
   def __init__(self, cfg, env: ManagerBasedRlEnv):
@@ -117,6 +132,22 @@ class ball_state_camera:
     self._latency = torch.zeros(n, device=dev)
     self._arange = torch.arange(n, device=dev)
     self._lat_range = (lat_min, lat_max)
+
+    # Measurement error model.
+    self._pos_bias_std = float(params.get("pos_bias_std", 0.0))
+    self._pos_noise_std = float(params.get("pos_noise_std", 0.0))
+    self._vel_noise_std = float(params.get("vel_noise_std", 0.0))
+    rho = float(params.get("pos_vel_noise_corr", 0.0))
+    if not -1.0 <= rho <= 1.0:
+      raise ValueError(f"pos_vel_noise_corr must be in [-1, 1], got {rho}")
+    self._rho, self._rho_c = rho, math.sqrt(1.0 - rho * rho)
+    tau = float(params.get("noise_corr_time", 0.1))
+    # AR(1): z <- a*z + sqrt(1-a^2)*eps keeps z ~ N(0, 1) at every step.
+    self._ar_a = math.exp(-self._step_dt / tau) if tau > 0.0 else 0.0
+    self._ar_b = math.sqrt(1.0 - self._ar_a**2)
+    self._pos_bias = torch.zeros((n, 3), device=dev)
+    self._z = torch.zeros((n, 2, 3), device=dev)  # [0]: position, [1]: velocity driver.
+    self._last_step = torch.full((n,), -1, dtype=torch.long, device=dev)
     self.reset(None)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
@@ -125,7 +156,21 @@ class ball_state_camera:
     k = len(env_ids)
     dev = self._latency.device
     self._latency[env_ids] = torch.empty(k, device=dev).uniform_(*self._lat_range)
+    self._pos_bias[env_ids] = self._pos_bias_std * torch.randn((k, 3), device=dev)
+    self._z[env_ids] = torch.randn((k, 2, 3), device=dev)  # Start in steady state.
+    self._last_step[env_ids] = -1
     # History is backfilled on the first call after reset (episode step 0).
+
+  def _measurement_error(self, step: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    # Advance the AR(1) state once per policy step (the term may be evaluated twice).
+    new = (step != self._last_step).unsqueeze(-1).unsqueeze(-1)
+    z_next = self._ar_a * self._z + self._ar_b * torch.randn_like(self._z)
+    self._z = torch.where(new, z_next, self._z)
+    self._last_step = step.clone()
+    z_pos, z_vel = self._z[:, 0], self._z[:, 1]
+    pos_err = self._pos_bias + self._pos_noise_std * z_pos
+    vel_err = self._vel_noise_std * (self._rho * z_pos + self._rho_c * z_vel)
+    return pos_err, vel_err
 
   def __call__(
     self,
@@ -133,8 +178,15 @@ class ball_state_camera:
     ball_name: str = "ball",
     asset_cfg: SceneEntityCfg = _DEFAULT_PADDLE_CFG,
     latency_range: tuple[float, float] = (0.010, 0.030),
+    pos_bias_std: float = 0.0,
+    pos_noise_std: float = 0.0,
+    vel_noise_std: float = 0.0,
+    pos_vel_noise_corr: float = 0.0,
+    noise_corr_time: float = 0.1,
   ) -> torch.Tensor:
-    del latency_range  # Read once in __init__.
+    # All read once in __init__.
+    del latency_range, pos_bias_std, pos_noise_std, vel_noise_std
+    del pos_vel_noise_corr, noise_corr_time
     robot: Entity = env.scene[asset_cfg.name]
     ball: Entity = env.scene[ball_name]
     L, dt = self._hist_len, self._step_dt
@@ -167,6 +219,11 @@ class ball_state_camera:
     v1 = self._vel_hist[self._arange, j1 % L]
     ball_pos_cam = p0 + w * (p1 - p0)
     ball_vel_cam = v0 + w * (v1 - v0)
+
+    # 3b) Measurement error (world frame, i.e. the camera/robot calibration frame).
+    pos_err, vel_err = self._measurement_error(step)
+    ball_pos_cam = ball_pos_cam + pos_err
+    ball_vel_cam = ball_vel_cam + vel_err
 
     # 4) Express like the undelayed terms (paddle position is current).
     paddle_pos_w = robot.data.site_pos_w[:, asset_cfg.site_ids].squeeze(1)

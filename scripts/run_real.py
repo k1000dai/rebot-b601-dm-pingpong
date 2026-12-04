@@ -1,0 +1,50 @@
+"""Run a trained policy on the real reBot B601-DM with the D435 perception.
+
+  uv run python scripts/run_real.py \
+      --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt \
+      --extrinsics configs/extrinsics.yaml
+
+  # Without the arm (motors simulated by a first-order lag): camera + perception +
+  # policy only, to check the whole loop before powering the arm.
+  uv run python scripts/run_real.py --checkpoint ... --extrinsics ... --no-robot --show
+
+Two processes are started (see docs/real_robot_guide.md):
+  process 1 (this one): camera -> perception -> policy -> joint target, per frame
+  process 2 (motors)  : motorbridge I/O, joint states, watchdog, homing / rest pose
+
+Logs: logs/real/<date_time>/ (frame_log.npz, motor_log.npz, config.json, ...).
+Analyze with scripts/analyze_run_log.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+from pathlib import Path
+
+from rebot_pingpong_real.config import PROJECT_ROOT, load_config
+from rebot_pingpong_real.runner import RealRobotRunner
+
+
+def main() -> None:
+  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  ap.add_argument("--checkpoint", required=True, type=Path, help="model_XXXX.pt of a training run")
+  ap.add_argument("--extrinsics", required=True, type=Path, help="Output of calibrate_extrinsics.py capture")
+  ap.add_argument("--config", type=Path, default=None, help="Default: configs/real_robot.yaml")
+  ap.add_argument("--no-robot", action="store_true", help="Use the fake motor backend (no arm)")
+  ap.add_argument("--record", action="store_true", help="Also record the camera to camera.bag in the log dir")
+  ap.add_argument("--show", action="store_true",
+                  help="Show the perception overlay (every 3rd frame; adds CPU load)")
+  ap.add_argument("--log-dir", type=Path, default=None)
+  args = ap.parse_args()
+
+  cfg = load_config(args.config)
+  if args.no_robot:
+    cfg.motors.backend = "fake"
+  log_dir = args.log_dir or PROJECT_ROOT / "logs" / "real" / datetime.now().strftime("%Y%m%d_%H%M%S")
+  runner = RealRobotRunner(cfg, args.checkpoint, args.extrinsics, log_dir, record_bag=args.record, show=args.show)
+  runner.run()
+
+
+if __name__ == "__main__":
+  main()

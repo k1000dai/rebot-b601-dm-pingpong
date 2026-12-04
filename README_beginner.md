@@ -94,7 +94,7 @@ XML を読み込み、mjlab で使える **Entity**（シーンに置ける部�
 |---|---|
 | `get_rebot_b601_dm_paddle_spec()` | ロボット XML を読み込む |
 | `get_ping_pong_ball_spec()` | ボール XML を読み込み、`freejoint` を付けて**自由に飛べるように**する（`practice_mujoco.py` でも、freejoint がないと物体が落ちない話をしました） |
-| `ARM_ACTUATORS` | 各関節に **位置制御モータ（PD 制御）** を付ける。`stiffness`（バネの強さ = P ゲイン）と `damping`（ダンパ = D ゲイン）を、実機モータ（Damiao DM-J4340P / DM-J4310）の慣性から計算している |
+| `ARM_ACTUATORS` | 各関節に **位置制御モータ（PD 制御）** を付ける。`stiffness`（バネの強さ = P ゲイン）と `damping`（ダンパ = D ゲイン）。joint1〜3 は実機の MIT モードで送れる LeRobot の既定値（kp = 45、kd = 5。`MIT_SAFE_GAINS`）、joint4〜6 は関節の慣性から「固有振動数 4Hz・臨界減衰」になるように計算している |
 | `HOME_KEYFRAME` | 初期姿勢 `[0, -1.2, -1.8, 0.6, 0, 0]` rad。ラケット面が水平・上向きになる |
 | `PADDLE_COLLISION` | ラケット面の摩擦・反発の設定（ボールがよく跳ねるように硬めにしてある） |
 | `REBOT_B601_DM_ACTION_SCALE` | ニューラルネットの出力 1.0 を何 rad に換算するか |
@@ -362,7 +362,7 @@ JointPositionActionCfg(scale=REBOT_B601_DM_ACTION_SCALE, use_default_offset=True
 方策は 6 個の数を出力します。それを
 
 ```text
-関節の目標角度 = 初期姿勢の角度 + 出力 × scale(0.35 または 0.5 rad)
+関節の目標角度 = 初期姿勢の角度 + 出力 × scale(全関節 0.5 rad)
 ```
 
 に変換し、2-2 の PD モータがその角度に向かって関節を動かします。つまり**方策はトルクではなく「目標角度」を決めている**ので、学習が安定しやすくなります。

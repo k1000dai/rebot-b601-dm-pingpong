@@ -1,0 +1,281 @@
+"""Process 1: camera -> perception -> policy -> joint target (one step per frame).
+
+The policy runs once per 90 Hz camera frame (camera-triggered control), exactly as
+modeled in simulation (ball_state_camera + CameraTriggeredJointPositionAction):
+
+  frame arrives
+    -> perception: ball pos/vel at the frame's CAPTURE time (no extrapolation)
+    -> latest joint state from the motor process -> forward kinematics (paddle)
+    -> if the ball state is valid: observation -> policy -> new joint target
+       else: keep the previous target (decided: treated like a dropped frame)
+    -> write the target to shared memory and wake the motor process
+
+Episodes: the policy starts at the first valid ball state (last action = 0, as after
+a reset in simulation). If the ball stays invalid for control.stop_after_lost_s, the
+policy stops and the target ramps back to HOME, waiting for the next ball.
+"""
+
+from __future__ import annotations
+
+import json
+import multiprocessing as mp
+import time
+from pathlib import Path
+
+import numpy as np
+
+from rebot_pingpong_real.calibration.extrinsics import Extrinsics
+from rebot_pingpong_real.config import RealRobotCfg, now, to_dict
+from rebot_pingpong_real.perception.camera import RealSenseCamera
+from rebot_pingpong_real.perception.estimator import RacketPose
+from rebot_pingpong_real.perception.pipeline import PerceptionPipeline
+from rebot_pingpong_real.policy.loader import TrainedPolicy
+from rebot_pingpong_real.policy.observation import ObservationBuilder
+from rebot_pingpong_real.robot.kinematics import ArmKinematics
+from rebot_pingpong_real.robot.motor_process import MotorProcessArgs, motor_process_main
+from rebot_pingpong_real.robot.shared_state import MotorStatus, SharedRobotState
+
+
+def resolve_gains(cfg: RealRobotCfg, policy: TrainedPolicy) -> tuple[np.ndarray, np.ndarray]:
+  """Motor gains: the config if set, otherwise the PD gains of the training env."""
+  m = cfg.motors
+  kp = np.asarray(m.mit_kp, float) if m.mit_kp is not None else policy.spec.stiffness.copy()
+  kd = np.asarray(m.mit_kd, float) if m.mit_kd is not None else policy.spec.damping.copy()
+  if m.mode == "mit":
+    over = (kp > m.mit_kp_max) | (kd > m.mit_kd_max)
+    if np.any(over):
+      msg = (
+        "MIT-mode gains exceed the Damiao limits "
+        f"(kp <= {m.mit_kp_max}, kd <= {m.mit_kd_max}) on joints "
+        f"{(np.flatnonzero(over) + 1).tolist()}: kp={np.round(kp, 2).tolist()} "
+        f"kd={np.round(kd, 2).tolist()}. The arm would not move like the simulation. "
+        "Set motors.mit_kp / mit_kd (and retrain with the same gains) or use "
+        "motors.mode: pos_vel. See docs/real_robot_guide.md."
+      )
+      if m.backend == "fake":
+        print(f"[runner] WARNING (ignored with the fake backend): {msg}")
+      else:
+        raise ValueError(msg)
+  return kp, kd
+
+
+class _FrameLog:
+  def __init__(self):
+    self.rows: dict[str, list] = {}
+
+  def add(self, **kw) -> None:
+    for k, v in kw.items():
+      self.rows.setdefault(k, []).append(v)
+
+  def save(self, path: Path) -> None:
+    np.savez_compressed(path, **{k: np.asarray(v) for k, v in self.rows.items()})
+
+
+class RealRobotRunner:
+  def __init__(
+    self,
+    cfg: RealRobotCfg,
+    checkpoint: str | Path,
+    extrinsics_path: str | Path,
+    log_dir: str | Path,
+    record_bag: bool = False,
+    show: bool = False,
+  ):
+    self.cfg = cfg
+    self.log_dir = Path(log_dir)
+    self.log_dir.mkdir(parents=True, exist_ok=True)
+    self.record_bag = record_bag
+    self.show = show
+
+    self.policy = TrainedPolicy(checkpoint, cfg.policy.device, cfg.policy.num_threads)
+    print(f"[runner] checkpoint {checkpoint} (iteration {self.policy.iteration})")
+    print("[runner] training spec " + self.policy.spec.summary())
+    self.builder = ObservationBuilder(self.policy.spec)
+    if self.builder.dim != self.policy.obs_dim:
+      raise ValueError(f"Observation size {self.builder.dim} != policy input {self.policy.obs_dim}")
+    self.extr = Extrinsics.load(extrinsics_path)
+    self.kin = ArmKinematics()
+    self.kin_hit = ArmKinematics()  # Separate MjData for the hit-detection queries.
+    self.home = self.policy.spec.default_joint_pos.copy()
+    self.kp, self.kd = resolve_gains(cfg, self.policy)
+    self.shm: SharedRobotState | None = None
+    self.proc: mp.Process | None = None
+
+  # ------------------------------------------------------------------ motor process
+
+  def _start_motor_process(self) -> None:
+    self.shm = SharedRobotState(create=True)
+    ctx = mp.get_context("spawn")
+    self.cmd_event = ctx.Event()
+    args = MotorProcessArgs(
+      shm_name=self.shm.name,
+      motor_cfg=to_dict(self.cfg.motors),
+      home=self.home.tolist(),
+      kp=self.kp.tolist(),
+      kd=self.kd.tolist(),
+      lower=self.kin.lower.tolist(),
+      upper=self.kin.upper.tolist(),
+      log_path=str(self.log_dir / "motor_log.npz"),
+    )
+    self.proc = ctx.Process(target=motor_process_main, args=(args, self.cmd_event), name="motor")
+    self.proc.start()
+
+    print("[runner] waiting for the motors (HOMING -> READY)...")
+    t_end = time.monotonic() + self.cfg.control.motor_ready_timeout_s
+    while time.monotonic() < t_end:
+      st = self.shm.status
+      if st == MotorStatus.READY:
+        print("[runner] motors READY at HOME")
+        return
+      if st in (MotorStatus.ERROR, MotorStatus.STOPPED) or not self.proc.is_alive():
+        raise RuntimeError(f"Motor process failed: {self.shm.error or st.name}")
+      time.sleep(0.05)
+    raise TimeoutError("Motors did not become READY in time.")
+
+  def _stop_motor_process(self) -> None:
+    if self.shm is None:
+      return
+    self.shm.request_shutdown()
+    self.cmd_event.set()
+    if self.proc is not None:
+      print("[runner] waiting for the motor process to bring the arm to rest...")
+      self.proc.join(timeout=60.0)
+      if self.proc.is_alive():
+        print("[runner] WARNING: motor process did not exit; terminating it")
+        self.proc.terminate()
+    if self.shm.error:
+      print(f"[runner] motor process reported: {self.shm.error}")
+    self.shm.close()
+    self.shm = None
+
+  # ------------------------------------------------------------------ helpers
+
+  def _racket_pose_at(self, t: float) -> RacketPose | None:
+    """Paddle pose at host time t, from the joint-state history (for hit detection)."""
+    ts, qs = self.shm.joint_history(512)
+    if len(ts) < 2 or t < ts[0] - 0.02 or t > ts[-1] + 0.05:
+      return None
+    q = np.array([np.interp(t, ts, qs[:, j]) for j in range(qs.shape[1])])
+    p = self.kin_hit.paddle(q)
+    return RacketPose(center=p.pos, R=p.R)
+
+  def _write(self, target: np.ndarray, frame) -> int:
+    n = self.shm.write_command(target, now(), frame.t_capture, frame.frame_number)
+    self.cmd_event.set()
+    return n
+
+  # ------------------------------------------------------------------ main
+
+  def run(self) -> None:
+    cfg = self.cfg
+    (self.log_dir / "config.json").write_text(json.dumps(to_dict(cfg), indent=2, default=str))
+    (self.log_dir / "training_spec.txt").write_text(self.policy.spec.summary())
+    flog = _FrameLog()
+    cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.bag" if self.record_bag else None)
+    renderer = None
+    try:
+      self._start_motor_process()
+      cam.start()
+      pipe = PerceptionPipeline(cfg, cam.intrinsics, self.extr, self._racket_pose_at)
+      if self.show:
+        from rebot_pingpong_real.perception.visualize import OverlayRenderer
+
+        renderer = OverlayRenderer(cfg.detector.min_range_m, 2.0)
+        pipe.detector.debug_masks = True
+
+      input("\n[runner] Remove the ball from the camera view, then press Enter (background)...")
+      bg_frames = cam.read_many(cfg.control.background_frames)
+      pipe.build_background(bg_frames)
+      # Warm-up: the first OpenCV / numpy / MuJoCo calls are much slower than the
+      # later ones (tens of ms), which would trip the motor watchdog at the first ball.
+      pipe.warmup(bg_frames)
+      js = self.shm.latest_joint_state()
+      for _ in range(30):
+        p = self.kin.paddle(js[1], js[2])
+        self._racket_pose_at(js[0])
+        dummy = pipe.estimator.update(0.0, None)  # an invalid BallState
+        dummy.pos, dummy.vel = p.pos + 0.2, np.zeros(3)
+        self.policy(self.builder.build(js[1], js[2], p, dummy, np.zeros(len(self.home))))
+      pipe.estimator.reset()
+      print("[runner] background ready.")
+      input("[runner] Press Enter to arm. The policy starts when a ball is seen. Ctrl+C to stop.\n")
+
+      target = self.home.copy()
+      last_action = np.zeros(len(self.home))
+      active = False
+      lost_since: float | None = None
+      ramp: tuple[np.ndarray, float] | None = None
+      n_frames = 0
+      while True:
+        frame = cam.read()
+        if not self.proc.is_alive():
+          raise RuntimeError("Motor process died.")
+        st_motor = self.shm.status
+        if st_motor in (MotorStatus.HOLD, MotorStatus.ERROR, MotorStatus.STOPPED):
+          raise RuntimeError(f"Motor process is {st_motor.name}: {self.shm.error}")
+        if frame is None:
+          print("[runner] WARNING: camera timeout")
+          continue
+        n_frames += 1
+
+        res = pipe.process(frame)
+        t_perc = now()
+        js = self.shm.latest_joint_state()
+        _, q, dq, _ = js
+        paddle = self.kin.paddle(q, dq)
+        ball = res.state
+        t_inf_ms = np.nan
+        ran_policy = False
+
+        if ball.valid:
+          if not active:
+            active, last_action, ramp = True, np.zeros_like(last_action), None
+            print(f"[runner] ball seen: policy ON (segment {ball.segment_id})")
+          lost_since = None
+          obs = self.builder.build(q, dq, paddle, ball, last_action)
+          t0 = time.perf_counter()
+          action = self.policy(obs)
+          t_inf_ms = (time.perf_counter() - t0) * 1e3
+          last_action = action
+          target = self.policy.action_to_target(action)
+          ran_policy = True
+        elif active:
+          lost_since = lost_since if lost_since is not None else frame.t_capture
+          if frame.t_capture - lost_since > cfg.control.stop_after_lost_s:
+            active, ramp = False, (target.copy(), now())
+            print("[runner] ball lost: policy OFF, returning to HOME")
+        if ramp is not None:
+          s = min(1.0, (now() - ramp[1]) / cfg.control.home_ramp_s)
+          target = ramp[0] + s * (self.home - ramp[0])
+          if s >= 1.0:
+            ramp = None
+
+        cmd_no = self._write(target, frame)
+        t_cmd = now()
+
+        flog.add(
+          frame_number=frame.frame_number, skipped_before=frame.skipped_before,
+          t_capture=frame.t_capture, t_received=frame.t_received, t_perception=t_perc,
+          t_command=t_cmd, command_number=cmd_no,
+          detected=ball.detected, valid=ball.valid, segment=ball.segment_id,
+          hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy,
+          ball_pos=ball.pos, ball_vel=ball.vel, q=q, dq=dq, paddle_pos=paddle.pos,
+          action=last_action, target=target,
+          t_detect_ms=res.timings_ms["detect"], t_localize_ms=res.timings_ms["localize"],
+          t_estimate_ms=res.timings_ms["estimate"], t_inference_ms=t_inf_ms,
+        )
+
+        if renderer is not None and n_frames % 3 == 0:
+          import cv2
+
+          cv2.imshow("run_real", renderer.render(res, pipe.detector.debug))
+          if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+    except KeyboardInterrupt:
+      print("\n[runner] Ctrl+C")
+    finally:
+      self._stop_motor_process()
+      cam.stop()
+      if flog.rows:
+        flog.save(self.log_dir / "frame_log.npz")
+      print(f"[runner] logs in {self.log_dir}")

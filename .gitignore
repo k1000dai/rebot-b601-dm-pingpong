@@ -24,3 +24,9 @@ outputs/
 .idea/
 
 preview.png
+CLAUDE.md
+
+# Real robot: camera recordings and per-setup calibration snapshots
+recordings/
+*.bag
+configs/check_*.png

@@ -72,3 +72,17 @@ uv run train Mjlab-PingPong-Bounce-Rebot-B601-DM --env.scene.num-envs 2048
 ```bash
 uv run play Mjlab-PingPong-Bounce-Rebot-B601-DM --checkpoint-file logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_latest.pt
 ```
+
+### 3. 実機で動かす（D435 の知覚 ＋ 学習済み方策）
+
+実機用のコードは `src/rebot_pingpong_real/` にあります（`uv sync --extra real` で依存を入れる）。
+
+- 手順書：[docs/real_robot_guide.md](docs/real_robot_guide.md)（関節チェック → ボール検出のテスト → キャリブレーション → 実行 → 計測）
+- カメラの外部パラメータ（ChArUco）：[docs/calibration_guide.md](docs/calibration_guide.md)
+- 知覚の設計：[perception_architecture.md](perception_architecture.md)
+
+```bash
+uv run python scripts/run_real.py \
+    --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt \
+    --extrinsics configs/extrinsics.yaml
+```
