@@ -87,8 +87,9 @@ def main() -> None:
   fit_script = root / "scripts" / "fit_sim_to_real_actuator.py"
   logs_dir = root / "logs" / "step_test"
   all_logs = logs_for_joint(logs_dir, args.joint)
-  if not all_logs:
-    raise RuntimeError(f"No usable real logs for joint {args.joint}")
+  # A fresh joint has no prior trace.  Its first guarded vibration becomes the
+  # initial training datum before fitting, so a full-arm run need not rely on
+  # old logs whose provenance may be unknown.
 
   run_dir = args.run_dir or root / "logs" / "sim_to_real_cycles" / (
     f"joint{args.joint}_{time.strftime('%Y%m%d_%H%M%S')}"

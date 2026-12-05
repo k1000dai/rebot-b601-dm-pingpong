@@ -132,6 +132,13 @@ uv run python scripts/run_sim_to_real_cycle.py --joint 6 --rounds 2 \
 
 この自動サイクルも実機を動かすため、周囲の安全確認と非常停止の準備が済んだときだけ実行してください。
 
+joint1〜5 を直列に同定する場合は、以下を使います。USBモータバスの競合を避けるため、関節を並列には動かしません。途中で失敗した場合、後続関節は動かずに停止します。完了後の `all_joint_actuator_corrections.json` は、全関節の補正を同時に学習環境へ渡せます。
+
+~~~bash
+uv run python scripts/run_all_joint_sim_to_real_cycles.py --joints 1 2 3 4 5 \
+  --rounds 2 --train-iterations 100 --i-understand-this-moves-the-arm
+~~~
+
 ---
 
 ## 4. ① 関節の向き・ゼロ点を確かめる
