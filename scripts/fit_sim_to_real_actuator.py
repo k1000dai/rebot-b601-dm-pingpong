@@ -32,30 +32,58 @@ class Trace:
 
 
 class StictionActuator(torch.nn.Module):
-  """Differentiable first-order actuator with a smooth position deadband."""
+  """First-order actuator, optionally with pose-dependent payload/cable load.
 
-  def __init__(self) -> None:
+  The extra terms are velocity contributions.  They make the compact model able
+  to reproduce static gravity error from a distal payload and asymmetric cable
+  drag without claiming to identify the motor's internal torque controller.
+  """
+
+  def __init__(self, pose_aware: bool = False) -> None:
     super().__init__()
+    self.pose_aware = pose_aware
     self.log_tau = torch.nn.Parameter(torch.tensor(np.log(0.05), dtype=torch.float32))
     self.log_gain = torch.nn.Parameter(torch.tensor(np.log(18.0), dtype=torch.float32))
     self.log_deadband = torch.nn.Parameter(torch.tensor(np.log(0.004), dtype=torch.float32))
+    self.gravity_sin = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+    self.gravity_cos = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+    self.cable_bias = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+    self.cable_coulomb = torch.nn.Parameter(torch.tensor(-5.0, dtype=torch.float32))
+    self.cable_viscous = torch.nn.Parameter(torch.tensor(-5.0, dtype=torch.float32))
+    if not pose_aware:
+      for parameter in (
+        self.gravity_sin, self.gravity_cos, self.cable_bias,
+        self.cable_coulomb, self.cable_viscous,
+      ):
+        parameter.requires_grad_(False)
 
-  def physical_parameters(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+  def physical_parameters(self) -> tuple[torch.Tensor, ...]:
     return (
       F.softplus(self.log_tau) + 1e-3,
       F.softplus(self.log_gain),
       F.softplus(self.log_deadband),
+      self.gravity_sin,
+      self.gravity_cos,
+      self.cable_bias,
+      F.softplus(self.cable_coulomb),
+      F.softplus(self.cable_viscous),
     )
 
   def step(
     self, q: torch.Tensor, dq: torch.Tensor, target: torch.Tensor, dt: torch.Tensor
   ) -> tuple[torch.Tensor, torch.Tensor]:
-    tau, gain, deadband = self.physical_parameters()
+    tau, gain, deadband, gravity_sin, gravity_cos, cable_bias, cable_coulomb, cable_viscous = self.physical_parameters()
     error = target - q
     width = 2e-4
     drive = torch.tanh(error / width) * F.softplus((error.abs() - deadband) / width) * width
     decay = torch.exp(-dt / tau)
-    dq_next = decay * dq + (1.0 - decay) * gain * drive
+    pose_load = torch.zeros_like(q)
+    if self.pose_aware:
+      pose_load = (
+        gravity_sin * torch.sin(q) + gravity_cos * torch.cos(q) + cable_bias
+        - cable_coulomb * torch.tanh(dq / 0.02) - cable_viscous * dq
+      )
+    dq_next = decay * dq + (1.0 - decay) * (gain * drive + pose_load)
     return q + dt * dq_next, dq_next
 
   def rollout(self, trace: Trace) -> torch.Tensor:
@@ -102,21 +130,29 @@ def transition_tensors(traces: list[Trace]) -> tuple[torch.Tensor, ...]:
   return tuple(torch.cat(x) for x in (q_all, dq_all, target_all, dt_all, q_next_all))
 
 
-def fit(traces: list[Trace], epochs: int) -> StictionActuator:
-  model = StictionActuator()
+def fit(traces: list[Trace], epochs: int, pose_aware: bool) -> StictionActuator:
+  model = StictionActuator(pose_aware=pose_aware)
   optimizer = torch.optim.Adam(model.parameters(), lr=0.03)
   q, dq, target, dt, q_next = transition_tensors(traces)
   for epoch in range(epochs):
     optimizer.zero_grad()
     predicted, _ = model.step(q, dq, target, dt)
     loss = F.smooth_l1_loss(predicted, q_next, beta=0.01)
+    if pose_aware:
+      # Prefer the simplest load model compatible with the measurements.
+      loss = loss + 1e-5 * sum(parameter.square().mean() for parameter in (
+        model.gravity_sin, model.gravity_cos, model.cable_bias,
+        model.cable_coulomb, model.cable_viscous,
+      ))
     loss.backward()
     optimizer.step()
     if epoch % 500 == 0 or epoch == epochs - 1:
-      tau, gain, db = model.physical_parameters()
+      tau, gain, db, gs, gc, cb, cc, cv = model.physical_parameters()
       print(
         f"epoch={epoch:4d} loss={loss.item() * 1e6:8.2f} urad2 "
-        f"tau={tau.item():.4f}s gain={gain.item():.3f}/s deadband={db.item():.5f}rad"
+        f"tau={tau.item():.4f}s gain={gain.item():.3f}/s deadband={db.item():.5f}rad "
+        f"load=[sin:{gs.item():.3f}, cos:{gc.item():.3f}, bias:{cb.item():.3f}, "
+        f"coulomb:{cc.item():.3f}, viscous:{cv.item():.3f}]"
       )
   return model
 
@@ -126,6 +162,8 @@ def main() -> None:
   ap.add_argument("logs", type=Path, nargs="+", help="real step or vibration npz logs")
   ap.add_argument("--joint", type=int, choices=range(1, 7), default=None, help="1-based; inferred when omitted")
   ap.add_argument("--epochs", type=int, default=3000)
+  ap.add_argument("--pose-aware", action="store_true",
+                  help="Fit gravity/payload and cable-resistance terms from multi-pose traces.")
   ap.add_argument("--out-dir", type=Path, default=None)
   args = ap.parse_args()
 
@@ -140,9 +178,9 @@ def main() -> None:
   out = args.out_dir or Path("logs/system_id") / f"joint{joint + 1}_{time.strftime('%Y%m%d_%H%M%S')}"
   out.mkdir(parents=True, exist_ok=True)
 
-  model = fit(traces, args.epochs)
+  model = fit(traces, args.epochs, args.pose_aware)
   with torch.no_grad():
-    tau, gain, deadband = model.physical_parameters()
+    tau, gain, deadband, gs, gc, cb, cc, cv = model.physical_parameters()
     summaries = []
     all_sq_error, all_n = 0.0, 0
     for trace in traces:
@@ -158,14 +196,21 @@ def main() -> None:
     total_rmse = float(np.sqrt(all_sq_error / all_n))
     report = {
       "joint": joint + 1,
-      "model": "first_order_stiction_actuator_v1",
+      "model": "first_order_stiction_actuator_v2" if args.pose_aware else "first_order_stiction_actuator_v1",
+      "pose_aware": args.pose_aware,
       "tau_s": float(tau),
       "gain_per_s": float(gain),
       "deadband_rad": float(deadband),
+      "gravity_sin_per_s": float(gs),
+      "gravity_cos_per_s": float(gc),
+      "cable_bias_per_s": float(cb),
+      "cable_coulomb_per_s": float(cc),
+      "cable_viscous_per_s": float(cv),
       "aggregate_rmse_rad": total_rmse,
       "aggregate_rmse_deg": float(np.degrees(total_rmse)),
       "traces": summaries,
-      "note": "Fit from real logs only; collect more amplitudes and frequencies before applying to PPO training.",
+      "note": ("Pose-aware fit includes payload gravity and cable resistance terms."
+               if args.pose_aware else "Fit from real logs only; collect more amplitudes and frequencies before applying to PPO training."),
     }
   (out / "actuator_correction.json").write_text(json.dumps(report, indent=2) + "\n")
 

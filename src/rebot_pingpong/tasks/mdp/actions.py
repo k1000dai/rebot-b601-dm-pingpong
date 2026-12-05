@@ -104,6 +104,11 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
           "tau_s": float(item["tau_s"]),
           "gain_per_s": float(item["gain_per_s"]),
           "deadband_rad": float(item["deadband_rad"]),
+          "gravity_sin_per_s": float(item.get("gravity_sin_per_s", 0.0)),
+          "gravity_cos_per_s": float(item.get("gravity_cos_per_s", 0.0)),
+          "cable_bias_per_s": float(item.get("cable_bias_per_s", 0.0)),
+          "cable_coulomb_per_s": float(item.get("cable_coulomb_per_s", 0.0)),
+          "cable_viscous_per_s": float(item.get("cable_viscous_per_s", 0.0)),
         })
       print(f"[action] loaded {len(self._corrections)} sim-to-real actuator correction(s): {path}", flush=True)
 
@@ -146,8 +151,17 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
         drive = torch.tanh(error / width) * torch.nn.functional.softplus(
           (error.abs() - deadband) / width
         ) * width
+        # v1 correction JSONs supply zero defaults, while v2 adds the observed
+        # distal-payload gravity and cable-drag terms.
+        pose_load = (
+          float(c["gravity_sin_per_s"]) * torch.sin(q)
+          + float(c["gravity_cos_per_s"]) * torch.cos(q)
+          + float(c["cable_bias_per_s"])
+          - float(c["cable_coulomb_per_s"]) * torch.tanh(dq / 0.02)
+          - float(c["cable_viscous_per_s"]) * dq
+        )
         decay = torch.exp(torch.full_like(q, -self._physics_dt / float(c["tau_s"])))
-        dq_next = decay * dq + (1.0 - decay) * float(c["gain_per_s"]) * drive
+        dq_next = decay * dq + (1.0 - decay) * (float(c["gain_per_s"]) * drive + pose_load)
         q_next = q + self._physics_dt * dq_next
         target[:, i] = q_next
         self._correction_q[:, i], self._correction_dq[:, i] = q_next, dq_next

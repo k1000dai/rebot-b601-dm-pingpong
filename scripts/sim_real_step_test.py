@@ -149,13 +149,13 @@ def _soft_disable(bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float) -> No
 
 def _vibration_target(
   t: float, joint: int, amplitude: float, frequency_hz: float,
-  duration_s: float, ramp_s: float,
+  duration_s: float, ramp_s: float, center_offset: float,
 ) -> np.ndarray:
   """A sine around HOME with cosine ramps at both ends (zero position/velocity)."""
   edge = min(t / ramp_s, (duration_s - t) / ramp_s, 1.0) if ramp_s > 0 else 1.0
   envelope = 0.5 - 0.5 * np.cos(np.pi * max(0.0, edge))
   target = HOME.copy()
-  target[joint] += amplitude * envelope * np.sin(2.0 * np.pi * frequency_hz * t)
+  target[joint] += center_offset + amplitude * envelope * np.sin(2.0 * np.pi * frequency_hz * t)
   return target
 
 
@@ -174,8 +174,10 @@ def vibrate(args: argparse.Namespace) -> Path:
     raise SystemExit("This is a hardware command; set motors.backend: motorbridge in the config")
   kp, kd = _gains(cfg)
   joint = args.joint - 1
-  if not (LOWER[joint] + 0.10 <= HOME[joint] - abs(args.amplitude)
-          and HOME[joint] + abs(args.amplitude) <= UPPER[joint] - 0.10):
+  center = HOME.copy()
+  center[joint] += args.center_offset
+  if not (LOWER[joint] + 0.10 <= center[joint] - abs(args.amplitude)
+          and center[joint] + abs(args.amplitude) <= UPPER[joint] - 0.10):
     raise SystemExit("Vibration target violates the 0.10 rad joint-limit safety margin")
 
   bus = MotorbridgeBus(cfg.motors, kp, kd)
@@ -188,16 +190,16 @@ def vibrate(args: argparse.Namespace) -> Path:
     q_initial = fb.q.copy()
     if np.any(q_initial < LOWER - 0.20) or np.any(q_initial > UPPER + 0.20):
       raise RuntimeError(f"encoder pose is outside model limits: {np.round(q_initial, 3)}; run check_joints.py")
-    print("Motors will move slowly to HOME, vibrate joint %d, then return to the initial pose." % args.joint)
+    print("Motors will move slowly to the test center, vibrate joint %d, then return to the initial pose." % args.joint)
     bus.enable()
     enabled = True
-    _ramp(bus, q_initial, HOME, cfg.motors.homing_speed_rad_s, args.hz, [])
+    _ramp(bus, q_initial, center, cfg.motors.homing_speed_rad_s, args.hz, [])
     start = time.monotonic()
     while True:
       elapsed = time.monotonic() - start
       target = _vibration_target(
         min(elapsed, args.duration), joint, args.amplitude, args.frequency_hz,
-        args.duration, args.ramp,
+        args.duration, args.ramp, args.center_offset,
       )
       bus.send(target)
       state = bus.read()
@@ -213,7 +215,7 @@ def vibrate(args: argparse.Namespace) -> Path:
       path, t=np.asarray(a[0]), q=np.asarray(a[1]), dq=np.asarray(a[2]), tau=np.asarray(a[3]),
       target=np.asarray(a[4]), joint=joint, amplitude=args.amplitude,
       frequency_hz=args.frequency_hz, duration_s=args.duration, ramp_s=args.ramp,
-      q_initial=q_initial,
+      center_offset_rad=args.center_offset, q_initial=q_initial,
     )
     return path
   finally:
@@ -340,6 +342,8 @@ def parser() -> argparse.ArgumentParser:
   q.add_argument("--frequency-hz", type=float, default=2.0)
   q.add_argument("--duration", type=float, default=4.0)
   q.add_argument("--ramp", type=float, default=0.5)
+  q.add_argument("--center-offset", type=float, default=0.0,
+                 help="Offset from HOME for this joint's vibration center [rad].")
   q.add_argument("--hz", type=float, default=250.0)
   q.add_argument("--out", type=Path, default=None)
   q.add_argument("--i-understand-this-moves-the-arm", action="store_true")
