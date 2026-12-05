@@ -17,6 +17,8 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 
 # Covers low frequency, larger displacement, and higher frequency without
 # exceeding the limits enforced by sim_real_step_test.py.
@@ -40,6 +42,19 @@ def latest_vibration(directory: Path, before: set[Path]) -> Path:
   return new.pop()
 
 
+def logs_for_joint(directory: Path, joint: int) -> list[Path]:
+  """Return only real logs whose embedded zero-based joint index matches."""
+  result = []
+  for path in sorted(directory.glob("real_*.npz")):
+    try:
+      with np.load(path) as data:
+        if {"joint", "t", "q", "target"}.issubset(data.files) and int(data["joint"]) == joint - 1:
+          result.append(path)
+    except (OSError, ValueError, KeyError):
+      continue
+  return result
+
+
 def main() -> None:
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("--joint", type=int, choices=range(1, 7), default=6)
@@ -60,9 +75,9 @@ def main() -> None:
   step_script = root / "scripts" / "sim_real_step_test.py"
   fit_script = root / "scripts" / "fit_sim_to_real_actuator.py"
   logs_dir = root / "logs" / "step_test"
-  all_logs = sorted(logs_dir.glob("real_*.npz"))
+  all_logs = logs_for_joint(logs_dir, args.joint)
   if not all_logs:
-    raise RuntimeError("No existing real logs; run one guarded vibration test first")
+    raise RuntimeError(f"No usable real logs for joint {args.joint}")
 
   for round_idx, (amplitude, frequency) in enumerate(EXCITATIONS[:args.rounds], start=1):
     before = set(logs_dir.glob("real_vibration_*.npz"))
