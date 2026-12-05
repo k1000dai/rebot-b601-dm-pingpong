@@ -85,6 +85,33 @@ uv sync --extra real     # pyrealsense2・opencv-contrib-python・motorbridge・
 | ⑥ | 実機で動かす | `run_real.py` | ON |
 | ⑦ | ログから遅延などを測り、シミュレーションに反映して学習し直す | `analyze_run_log.py`、`benchmark_policy.py` | — |
 
+### 3.1 最小の sim-to-real テスト（⑤）
+
+学習済みの卓球方策を使う前に、1 関節だけを 0.05 rad 動かして、MuJoCo の応答と実機のエンコーダ応答を比べます。これは「方策がシミュレータで出した関節指令を実機が同じ向き・同じ時間スケールで行えるか」の最小テストです。ボールとカメラは不要です。
+
+まずモデル側だけを動かします（実機には一切接続しません）。
+
+```bash
+PYTHONPATH=src uv run --no-project --with mujoco --with numpy --with pyyaml \
+  python scripts/sim_real_step_test.py simulate --joint 6 --amplitude 0.05
+```
+
+`check_joints.py` で符号とゼロ点を確認してから、周囲を片付け、非常停止できる状態で実機のテストを 1 関節ずつ行います。`--i-understand-this-moves-the-arm` がない限り、モータを有効にしません。
+
+```bash
+uv run --extra real python scripts/sim_real_step_test.py real \
+  --joint 6 --amplitude 0.05 --i-understand-this-moves-the-arm
+```
+
+ログは `logs/step_test/` に保存されます。実機ログを指定して位置誤差（RMSE）を確認します。
+
+```bash
+PYTHONPATH=src uv run --no-project --with mujoco --with numpy --with pyyaml \
+  python scripts/sim_real_step_test.py compare logs/step_test/real_<日時>.npz
+```
+
+最初は手首の `joint6`、振幅 0.05 rad（約 3 度）のままにします。実機の向きが違う・急な振動・予期しない動きがあれば直ちに中止し、`check_joints.py` の設定を見直してください。
+
 ---
 
 ## 4. ① 関節の向き・ゼロ点を確かめる

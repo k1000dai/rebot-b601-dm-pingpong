@@ -1,0 +1,253 @@
+"""Small, safety-first sim-to-real joint-response test for reBot B601-DM.
+
+This is deliberately *not* the table-tennis policy.  It applies a small, fixed
+step to one joint, records the encoder response, and runs precisely the same
+reference trajectory through the MuJoCo model.  Comparing both traces answers
+the first sim-to-real question: does a command that moves in simulation move the
+same joint, in the same direction, and on roughly the same time scale on hardware?
+
+Examples (run these in this order):
+
+  # No hardware: make a nominal MuJoCo trace.
+  uv run --extra real python scripts/sim_real_step_test.py simulate
+
+  # Hardware: after check_joints.py has passed, make a very small trace.
+  uv run --extra real python scripts/sim_real_step_test.py real \
+      --joint 6 --amplitude 0.05 --i-understand-this-moves-the-arm
+
+  # Compare a real log with the nominal model (and select the closest damping).
+  uv run --extra real python scripts/sim_real_step_test.py compare \
+      logs/step_test/real_*.npz
+
+The ``real`` command is intentionally impossible to invoke by accident.  It
+enables torque, so keep the emergency stop accessible and keep people and
+objects outside the arm's workspace.  It uses one joint only; all others remain
+at HOME.  This is a system-identification experiment, not a trained policy.
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+from pathlib import Path
+
+import numpy as np
+
+from rebot_pingpong_real.config import JOINT_NAMES, ROBOT_XML, load_config
+from rebot_pingpong_real.robot.motor_bus import MotorbridgeBus
+
+
+# Kept here so this diagnostic stays light to import (it does not import mjlab).
+HOME = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=float)
+LOWER = np.array([-2.8, -3.14, -3.14, -1.87, -1.57, -3.14], dtype=float)
+UPPER = np.array([2.8, 0.0, 0.0, 1.57, 1.57, 3.14], dtype=float)
+EFFORT_LIMIT = np.array([28.0, 28.0, 28.0, 10.0, 10.0, 10.0])
+DEFAULT_KP = np.array([45.0, 45.0, 45.0, 41.3, 20.2, 6.8])
+DEFAULT_KD = np.array([5.0, 5.0, 5.0, 3.29, 1.61, 0.54])
+
+
+def _gains(cfg) -> tuple[np.ndarray, np.ndarray]:
+  kp = np.asarray(cfg.motors.mit_kp or DEFAULT_KP, dtype=float)
+  kd = np.asarray(cfg.motors.mit_kd or DEFAULT_KD, dtype=float)
+  if kp.shape != (6,) or kd.shape != (6,):
+    raise ValueError("motors.mit_kp and motors.mit_kd must each contain six values")
+  if np.any(kp > cfg.motors.mit_kp_max) or np.any(kd > cfg.motors.mit_kd_max):
+    raise ValueError("Configured MIT gains exceed the motor's safe encodable limits")
+  return kp, kd
+
+
+def _target_schedule(t: np.ndarray, joint: int, amplitude: float, settle_s: float, hold_s: float) -> np.ndarray:
+  """HOME -> +step -> HOME.  One excursion is enough to identify the response."""
+  target = np.repeat(HOME[None, :], len(t), axis=0)
+  active = (t >= settle_s) & (t < settle_s + hold_s)
+  target[active, joint] += amplitude
+  return target
+
+
+def _path(kind: str, out: Path | None) -> Path:
+  if out is not None:
+    return out
+  stamp = time.strftime("%Y%m%d_%H%M%S")
+  return Path("logs/step_test") / f"{kind}_{stamp}.npz"
+
+
+def _save(path: Path, **arrays) -> None:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  np.savez_compressed(path, **arrays)
+  print(f"saved: {path}")
+
+
+def simulate(args: argparse.Namespace) -> Path:
+  import mujoco
+
+  cfg = load_config(args.config)
+  kp, kd = _gains(cfg)
+  kd = kd * float(getattr(args, "damping_scale", 1.0))
+  model = mujoco.MjModel.from_xml_path(str(ROBOT_XML))
+  data = mujoco.MjData(model)
+  joint = args.joint - 1
+  ids = np.array([model.joint(n).id for n in JOINT_NAMES])
+  qadr = np.array([model.jnt_qposadr[i] for i in ids])
+  dadr = np.array([model.jnt_dofadr[i] for i in ids])
+  data.qpos[qadr] = HOME
+  mujoco.mj_forward(model, data)
+
+  dt = 1.0 / args.hz
+  model.opt.timestep = dt
+  n = int(round(args.duration / dt)) + 1
+  t = np.arange(n) * dt
+  target = _target_schedule(t, joint, args.amplitude, args.settle, args.hold)
+  q, dq, tau = np.empty((n, 6)), np.empty((n, 6)), np.empty((n, 6))
+  for k in range(n):
+    q[k] = data.qpos[qadr]
+    dq[k] = data.qvel[dadr]
+    command = kp * (target[k] - q[k]) - kd * dq[k]
+    command = np.clip(command, -EFFORT_LIMIT, EFFORT_LIMIT)
+    data.qfrc_applied[:] = 0.0
+    data.qfrc_applied[dadr] = command
+    tau[k] = command
+    mujoco.mj_step(model, data)
+  path = _path("sim", args.out)
+  _save(path, t=t, q=q, dq=dq, tau=tau, target=target, joint=joint, amplitude=args.amplitude,
+        settle_s=args.settle, hold_s=args.hold, kp=kp, kd=kd)
+  return path
+
+
+def _ramp(bus: MotorbridgeBus, q0: np.ndarray, q1: np.ndarray, speed: float, hz: float, record: list) -> None:
+  duration = max(0.25, float(np.max(np.abs(q1 - q0))) / speed)
+  start = time.monotonic()
+  while True:
+    u = min((time.monotonic() - start) / duration, 1.0)
+    # Minimum-jerk interpolation avoids the kick of a linear ramp.
+    s = 10 * u**3 - 15 * u**4 + 6 * u**5
+    target = q0 + s * (q1 - q0)
+    bus.send(target)
+    fb = bus.read()
+    if fb is None:
+      raise RuntimeError("lost motor feedback while moving to HOME")
+    record.append((time.monotonic(), fb.q.copy(), fb.dq.copy(), fb.tau.copy(), target.copy()))
+    if u >= 1.0:
+      return
+    time.sleep(1.0 / hz)
+
+
+def real(args: argparse.Namespace) -> Path:
+  if not args.i_understand_this_moves_the_arm:
+    raise SystemExit("Refusing to enable motors: add --i-understand-this-moves-the-arm")
+  if not (0.0 < abs(args.amplitude) <= 0.10):
+    raise SystemExit("For the first hardware test, --amplitude must be in (0, 0.10] rad")
+  cfg = load_config(args.config)
+  if cfg.motors.backend != "motorbridge":
+    raise SystemExit("This is a hardware command; set motors.backend: motorbridge in the config")
+  kp, kd = _gains(cfg)
+  joint = args.joint - 1
+  if not (LOWER[joint] + 0.10 <= HOME[joint] + args.amplitude <= UPPER[joint] - 0.10):
+    raise SystemExit("Requested target violates the 0.10 rad joint-limit safety margin")
+
+  bus = MotorbridgeBus(cfg.motors, kp, kd)
+  ramp_records: list[tuple] = []
+  test_records: list[tuple] = []
+  enabled = False
+  try:
+    bus.open()
+    fb = bus.wait_feedback(1.0)
+    if np.any(fb.q < LOWER - 0.20) or np.any(fb.q > UPPER + 0.20):
+      raise RuntimeError(f"encoder pose is outside model limits: {np.round(fb.q, 3)}; run check_joints.py")
+    print("Motors will now enable and move slowly to HOME. Ctrl+C returns to HOME and disables them.")
+    bus.enable()
+    enabled = True
+    _ramp(bus, fb.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, ramp_records)
+    # Synchronize the timestamp origin with the real command trajectory.
+    start = time.monotonic()
+    end = args.settle + args.hold + args.settle
+    while True:
+      elapsed = time.monotonic() - start
+      target = _target_schedule(np.array([elapsed]), joint, args.amplitude, args.settle, args.hold)[0]
+      bus.send(target)
+      state = bus.read()
+      if state is None:
+        raise RuntimeError("lost motor feedback during the test")
+      test_records.append((elapsed, state.q.copy(), state.dq.copy(), state.tau.copy(), target.copy()))
+      if elapsed >= end:
+        break
+      time.sleep(1.0 / args.hz)
+    path = _path("real", args.out)
+    b = list(zip(*test_records))
+    _save(path, t=np.asarray(b[0]), q=np.asarray(b[1]), dq=np.asarray(b[2]), tau=np.asarray(b[3]),
+          target=np.asarray(b[4]), joint=joint, amplitude=args.amplitude, settle_s=args.settle,
+          hold_s=args.hold, kp=kp, kd=kd)
+    return path
+  except KeyboardInterrupt:
+    print("Interrupted; returning to HOME.")
+    raise
+  finally:
+    try:
+      if enabled:
+        current = bus.read()
+        if current is not None:
+          _ramp(bus, current.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, [])
+    finally:
+      bus.disable()
+      bus.close()
+
+
+def compare(args: argparse.Namespace) -> None:
+  real_log = np.load(args.real_log)
+  joint = int(real_log["joint"])
+  # The real target encodes the experiment settings, so a comparison cannot silently
+  # use a different command than the physical arm received.
+  amplitude = float(real_log["amplitude"])
+  settle, hold = float(real_log["settle_s"]), float(real_log["hold_s"])
+  duration = float(real_log["t"][-1])
+  candidates = np.linspace(0.5, 2.0, 16) if args.fit_damping else np.array([1.0])
+  best: tuple[float, float, Path] | None = None
+  for scale in candidates:
+    ns = argparse.Namespace(**vars(args))
+    ns.joint, ns.amplitude, ns.settle, ns.hold, ns.duration = joint + 1, amplitude, settle, hold, duration
+    ns.out = Path("logs/step_test") / f"sim_fit_damping_{scale:.2f}.npz"
+    ns.damping_scale = scale
+    # Generate in a temporary sibling path so we can inspect the selected trace.
+    ns.config = args.config
+    path = simulate(ns)
+    sim = np.load(path)
+    q_sim = np.interp(real_log["t"], sim["t"], sim["q"][:, joint])
+    rmse = float(np.sqrt(np.mean((real_log["q"][:, joint] - q_sim) ** 2)))
+    if best is None or rmse < best[0]:
+      best = (rmse, scale, path)
+  assert best is not None
+  print(f"joint {joint + 1}: position RMSE = {best[0] * 1e3:.1f} mrad")
+  print(f"selected simulated trace: {best[2]}")
+  if args.fit_damping:
+    print(f"best MuJoCo damping multiplier: {best[1]:.2f} (small grid-search reward = -position RMSE)")
+
+
+def parser() -> argparse.ArgumentParser:
+  p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  sub = p.add_subparsers(required=True, dest="command")
+  for name in ("simulate", "real"):
+    q = sub.add_parser(name)
+    q.add_argument("--config", type=Path, default=None)
+    q.add_argument("--joint", type=int, choices=range(1, 7), default=6)
+    q.add_argument("--amplitude", type=float, default=0.05)
+    q.add_argument("--settle", type=float, default=0.5)
+    q.add_argument("--hold", type=float, default=0.4)
+    q.add_argument("--duration", type=float, default=1.4, help="simulation only")
+    q.add_argument("--hz", type=float, default=250.0)
+    q.add_argument("--out", type=Path, default=None)
+  sub.choices["real"].add_argument("--i-understand-this-moves-the-arm", action="store_true")
+  q = sub.add_parser("compare")
+  q.add_argument("real_log", type=Path)
+  q.add_argument("--config", type=Path, default=None)
+  q.add_argument("--hz", type=float, default=250.0)
+  q.add_argument("--fit-damping", action="store_true")
+  return p
+
+
+if __name__ == "__main__":
+  args = parser().parse_args()
+  if args.command == "simulate":
+    simulate(args)
+  elif args.command == "real":
+    real(args)
+  else:
+    compare(args)
