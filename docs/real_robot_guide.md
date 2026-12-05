@@ -112,6 +112,15 @@ PYTHONPATH=src uv run --no-project --with mujoco --with numpy --with pyyaml \
 
 最初は手首の `joint6`、振幅 0.05 rad（約 3 度）のままにします。実機の向きが違う・急な振動・予期しない動きがあれば直ちに中止し、`check_joints.py` の設定を見直してください。
 
+既存の実機ログから、各関節の追従速度・有効ゲイン・静止摩擦（デッドバンド）を自動同定するには、次を実行します。これはログを読むだけで、モータやカメラを開きません。
+
+~~~bash
+uv run python scripts/fit_sim_to_real_actuator.py \
+  logs/step_test/real_*.npz logs/step_test/real_vibration_*.npz
+~~~
+
+`logs/system_id/joint<N>_<日時>/actuator_correction.json` と `fit.png` に補正モデルと実測・予測の比較が保存されます。関節ごとに複数の振幅・周波数を記録してから、その補正値をPPO学習のモデルへ反映してください。
+
 ---
 
 ## 4. ① 関節の向き・ゼロ点を確かめる
