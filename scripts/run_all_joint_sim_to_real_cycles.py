@@ -27,6 +27,15 @@ def write_json(path: Path, value: dict[str, object]) -> None:
   temporary.replace(path)
 
 
+def correction_entries(path: Path) -> list[dict[str, object]]:
+  """Read either one fitted correction or an aggregate manifest."""
+  data = json.loads(path.read_text())
+  entries = data.get("corrections", [data])
+  if not isinstance(entries, list):
+    raise ValueError(f"{path}: corrections must be a list")
+  return entries
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--joints", type=int, nargs="+", choices=range(1, 7), default=[1, 2, 3, 4, 5])
@@ -37,6 +46,8 @@ def main() -> None:
   parser.add_argument("--train-iterations", type=int, default=100)
   parser.add_argument("--final-train-iterations", type=int, default=0,
                       help="Optional PPO iterations using all fitted joint corrections together.")
+  parser.add_argument("--base-correction-manifest", type=Path, nargs="*", default=[],
+                      help="Existing corrections retained when refining only selected joints.")
   parser.add_argument("--num-envs", type=int, default=256)
   parser.add_argument("--config", type=Path, default=None)
   parser.add_argument("--run-dir", type=Path, default=None)
@@ -95,15 +106,19 @@ def main() -> None:
 
   children = state["children"]
   assert isinstance(children, dict)
-  all_corrections = [
-    children[str(joint)]["latest"][0]
-    for joint in args.joints
-  ]
+  merged: dict[int, dict[str, object]] = {}
+  for path in args.base_correction_manifest:
+    for correction in correction_entries(path):
+      merged[int(correction["joint"])] = correction
+  for joint in args.joints:
+    merged[joint] = children[str(joint)]["latest"][0]
+  all_corrections = [merged[joint] for joint in sorted(merged)]
   combined = {
     "model": "sim_to_real_actuator_manifest_v1",
     "joints": args.joints,
     "corrections": all_corrections,
     "source_run": str(run_dir),
+    "base_correction_manifests": [str(path) for path in args.base_correction_manifest],
   }
   combined_path = run_dir / "all_joint_actuator_corrections.json"
   write_json(combined_path, combined)
