@@ -140,6 +140,8 @@ uv run python scripts/run_all_joint_sim_to_real_cycles.py --joints 1 2 3 4 5 \
   --i-understand-this-moves-the-arm
 ~~~
 
+ある関節だけを再同定する場合、既定では過去ログを混ぜず、新しく記録した一貫した振動軌道だけで補正します。旧ログも含める必要があるときだけ `--include-existing-logs` を指定します。
+
 ---
 
 ## 4. ① 関節の向き・ゼロ点を確かめる

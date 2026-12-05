@@ -75,6 +75,9 @@ def main() -> None:
                   help="Optional PPO iterations after each fit; 0 only identifies the correction.")
   ap.add_argument("--num-envs", type=int, default=256)
   ap.add_argument("--config", type=Path, default=None)
+  ap.add_argument("--include-existing-logs", action="store_true",
+                  help=("Also fit older logs. Disabled by default so a new, consistent "
+                        "excitation sweep is not distorted by traces from another setup."))
   ap.add_argument("--run-dir", type=Path, default=None,
                   help="Directory for immutable cycle status and correction manifest.")
   ap.add_argument("--i-understand-this-moves-the-arm", action="store_true")
@@ -86,7 +89,7 @@ def main() -> None:
   step_script = root / "scripts" / "sim_real_step_test.py"
   fit_script = root / "scripts" / "fit_sim_to_real_actuator.py"
   logs_dir = root / "logs" / "step_test"
-  all_logs = logs_for_joint(logs_dir, args.joint)
+  all_logs = logs_for_joint(logs_dir, args.joint) if args.include_existing_logs else []
   # A fresh joint has no prior trace.  Its first guarded vibration becomes the
   # initial training datum before fitting, so a full-arm run need not rely on
   # old logs whose provenance may be unknown.
@@ -98,7 +101,8 @@ def main() -> None:
   correction_history: list[dict[str, object]] = []
   write_status(
     status_path, state="running", joint=args.joint, requested_rounds=args.rounds,
-    completed_rounds=0, train_iterations=args.train_iterations, corrections=[],
+    completed_rounds=0, train_iterations=args.train_iterations,
+    include_existing_logs=args.include_existing_logs, initial_log_count=len(all_logs), corrections=[],
   )
 
   try:
