@@ -322,6 +322,15 @@ def get_ping_pong_ball_cfg() -> EntityCfg:
   )
 
 
+# Smallest joint-target change [rad] that reliably moves each real joint, used by
+# the fine-motion penalty when no actuator correction JSON is loaded (with one,
+# the fitted deadbands are used instead). Estimated on the real arm on 2026-12-05:
+# sinusoids of 0.02-0.04 rad at 1-3 Hz (tracking gain joint1 0.22-0.28, joint4/5
+# 0.63-0.77, joint6 0.03-0.24) and 0.05 / 0.10 rad steps at HOME (joint1 0.05 rad
+# -> 40 % of the simulated motion; joint2/3: no motion against gravity).
+JOINT_MIN_EFFECTIVE_STEP: tuple[float, ...] = (0.08, 0.10, 0.10, 0.03, 0.03, 0.06)
+
+
 # Action scale (rad per unit policy output). target = HOME + scale * action.
 # joint1-3 have low kp (45), so the target must lead the joint more to produce the
 # same torque: 0.5 keeps the action needed for a ~0.9 m/s paddle stroke around 1.7.

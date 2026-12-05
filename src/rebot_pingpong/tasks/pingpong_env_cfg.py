@@ -23,6 +23,7 @@ from rebot_pingpong.robots.rebot_b601_dm_constants import (
   BALL_CONTACT_STIFFNESS,
   DECIMATION,
   HOME_PADDLE_CENTER_POS,
+  JOINT_MIN_EFFECTIVE_STEP,
   REBOT_B601_DM_ACTION_SCALE,
   RESTITUTION_CALIBRATION,
   RESTITUTION_RANGE,
@@ -261,6 +262,13 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     "action_rate_l2": RewardTermCfg(
       func=velocity_mdp.action_rate_l2,
       weight=-0.01,
+    ),
+    # Small target corrections the real arm cannot execute (static friction).
+    # Uses the fitted deadbands when actuator_correction_json is set.
+    "fine_motion": RewardTermCfg(
+      func=pingpong_mdp.fine_motion_penalty,
+      weight=-0.5,
+      params={"min_effective_step": JOINT_MIN_EFFECTIVE_STEP, "window_steps": 9},
     ),
     "joint_pos_limits": RewardTermCfg(
       func=velocity_mdp.joint_pos_limits,

@@ -20,6 +20,7 @@ from rebot_pingpong.tasks.mdp.rewards import (
   ball_bounce_height_reward,
   ball_xy_centering_reward,
   bounce_contact_bonus,
+  fine_motion_penalty,
   paddle_home_anchor_reward,
   paddle_upright_reward,
 )

@@ -126,3 +126,46 @@ def paddle_home_anchor_reward(
   target = torch.tensor(home_pos, device=env.device, dtype=paddle_rel.dtype)
   err_sq = torch.sum(torch.square(paddle_rel - target), dim=-1)
   return torch.exp(-err_sq / (std**2))
+
+
+def fine_motion_penalty(
+  env: ManagerBasedRlEnv,
+  min_effective_step: tuple[float, ...],
+  window_steps: int = 9,
+  action_name: str = "joint_pos",
+  deadband_scale: float = 2.0,
+  min_step_floor: float = 0.01,
+) -> torch.Tensor:
+  """Penalize small joint-target corrections that the real arm cannot execute.
+
+  Static friction makes a real joint ignore target changes below some size. For
+  each joint, ``d`` = change of its target over the last ``window_steps`` policy
+  steps and ``x = |d| / step``; the penalty is ``4 x (1 - x)`` for ``x < 1`` and 0
+  otherwise: zero when the target holds still or moves decisively, maximal for a
+  correction of half the step. Averaged over the joints, in [0, 1].
+
+  ``step`` per joint: when the action term loads an actuator correction
+  (``actuator_correction_json``, fitted on the real arm by
+  scripts/fit_sim_to_real_actuator.py), ``max(deadband_scale * deadband_rad,
+  min_step_floor)`` of that joint; otherwise ``min_effective_step``.
+  """
+  term = env.action_manager.get_term(action_name)
+  target = term._processed_actions  # joint targets [rad], (N, J)
+  n, j = target.shape
+  key = f"_fine_motion_{action_name}"
+  state = getattr(env, key, None)
+  if state is None or state["hist"].shape != (n, window_steps, j):
+    step = torch.tensor(min_effective_step, device=target.device, dtype=target.dtype).clone()
+    for c in getattr(term, "_corrections", []):
+      step[int(c["index"])] = max(deadband_scale * float(c["deadband_rad"]), min_step_floor)
+    state = {"hist": target.unsqueeze(1).repeat(1, window_steps, 1).clone(), "step": step}
+    setattr(env, key, state)
+  hist = state["hist"]
+  # Episode start: forget the previous episode's targets.
+  fresh = env.episode_length_buf <= 1
+  hist[fresh] = target[fresh].unsqueeze(1)
+  x = (target - hist[:, 0]).abs() / state["step"]
+  p = torch.where(x < 1.0, 4.0 * x * (1.0 - x), torch.zeros_like(x))
+  hist[:, :-1] = hist[:, 1:].clone()
+  hist[:, -1] = target
+  return p.mean(dim=-1)
