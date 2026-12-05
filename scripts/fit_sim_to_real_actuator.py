@@ -88,14 +88,28 @@ def load_trace(path: Path, requested_joint: int | None) -> tuple[Trace, int]:
   return Trace(path, torch.from_numpy(t), torch.from_numpy(q), torch.from_numpy(target)), joint
 
 
+def transition_tensors(traces: list[Trace]) -> tuple[torch.Tensor, ...]:
+  """Vectorized one-step samples; use measured velocity to keep fitting fast."""
+  q_all, dq_all, target_all, dt_all, q_next_all = [], [], [], [], []
+  for trace in traces:
+    dt = trace.t[1:] - trace.t[:-1]
+    # State at k has a backward-difference velocity; predict state k+1.
+    q_all.append(trace.q[1:-1])
+    dq_all.append((trace.q[1:-1] - trace.q[:-2]) / dt[:-1].clamp(1e-4, 0.05))
+    target_all.append(trace.target[2:])
+    dt_all.append(dt[1:].clamp(1e-4, 0.05))
+    q_next_all.append(trace.q[2:])
+  return tuple(torch.cat(x) for x in (q_all, dq_all, target_all, dt_all, q_next_all))
+
+
 def fit(traces: list[Trace], epochs: int) -> StictionActuator:
   model = StictionActuator()
   optimizer = torch.optim.Adam(model.parameters(), lr=0.03)
+  q, dq, target, dt, q_next = transition_tensors(traces)
   for epoch in range(epochs):
     optimizer.zero_grad()
-    loss = torch.stack([
-      F.smooth_l1_loss(model.rollout(trace), trace.q, beta=0.01) for trace in traces
-    ]).mean()
+    predicted, _ = model.step(q, dq, target, dt)
+    loss = F.smooth_l1_loss(predicted, q_next, beta=0.01)
     loss.backward()
     optimizer.step()
     if epoch % 500 == 0 or epoch == epochs - 1:
