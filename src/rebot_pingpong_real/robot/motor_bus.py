@@ -39,7 +39,8 @@ class MotorBus:
   def open(self) -> None: ...
   def enable(self) -> None: ...
   def disable(self) -> None: ...
-  def send(self, q_target: np.ndarray) -> None: ...
+  def send(self, q_target: np.ndarray, tau_ff: np.ndarray | None = None) -> None:
+    """Joint targets [rad] and optional feed-forward joint torques [Nm]."""
   def read(self) -> JointFeedback | None: ...
   def request_feedback(self) -> None: ...
   def set_mit_gain_scale(self, scale: float) -> None: ...
@@ -91,17 +92,23 @@ class MotorbridgeBus(MotorBus):
     if self._ctrl is not None:
       self._ctrl.disable_all()
 
-  def send(self, q_target: np.ndarray) -> None:
+  def send(self, q_target: np.ndarray, tau_ff: np.ndarray | None = None) -> None:
     q_motor = self.dir * np.asarray(q_target, float) + self.off
     if self.cfg.mode == "mit":
-      # tau = kp * (q* - q) + kd * (0 - dq): the same PD as the simulation actuator.
+      # tau = kp * (q* - q) + kd * (0 - dq) + tau_ff: the same PD as the simulation
+      # actuator, plus the gravity compensation when the policy was trained with it.
+      # tau_ff is scaled with the gains so a soft release also releases it.
+      ff = np.zeros(len(self._motors)) if tau_ff is None else self.dir * np.asarray(tau_ff, float)
       for i, m in enumerate(self._motors):
         m.send_mit(
           float(q_motor[i]), 0.0,
           float(self._base_kp[i] * self._mit_gain_scale),
-          float(self._base_kd[i] * self._mit_gain_scale), 0.0,
+          float(self._base_kd[i] * self._mit_gain_scale),
+          float(ff[i] * self._mit_gain_scale),
         )
     else:
+      if tau_ff is not None:
+        raise ValueError("Feed-forward torque needs motors.mode = 'mit'")
       for i, m in enumerate(self._motors):
         m.send_pos_vel(float(q_motor[i]), float(self.vlim[i]))
 
@@ -167,7 +174,8 @@ class FakeBus(MotorBus):
   def disable(self) -> None:
     self.enabled = False
 
-  def send(self, q_target: np.ndarray) -> None:
+  def send(self, q_target: np.ndarray, tau_ff: np.ndarray | None = None) -> None:
+    # The first-order model already follows the target exactly: no gravity to cancel.
     self.target = np.asarray(q_target, float).copy()
 
   def request_feedback(self) -> None:

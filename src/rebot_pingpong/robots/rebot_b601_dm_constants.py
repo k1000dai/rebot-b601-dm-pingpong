@@ -26,9 +26,38 @@ PING_PONG_BALL_XML: Path = (
 )
 
 
+##
+# Gravity compensation.
+##
+
+# When True, the motors add the arm's own gravity torque on top of the PD torque:
+#   tau = kp * (q* - q) - kd * dq + g(q)
+# so a joint target equal to the current pose holds the arm still instead of sagging
+# (without it, HOME sags ~18 cm and tilts the paddle ~20 deg). g(q) is computed from
+# the MJCF masses (arm + gripper + paddle; the ball is not included).
+#   - Simulation: body gravcomp=1 + joint actuatorgravcomp, so g(q) counts toward the
+#     motor torque limit (effort_limit) like on the real motor.
+#   - Real robot: g(q) is sent as the MIT-mode feed-forward torque. It is enabled only
+#     when the checkpoint's env.yaml says it was trained with it (action cfg field
+#     ``gravity_compensation``), so old checkpoints keep running without it.
+GRAVITY_COMPENSATION: bool = True
+
+
+def enable_gravity_compensation(spec: mujoco.MjSpec) -> None:
+  """Compensate the weight of every body of the arm spec through its joint motors."""
+  for body in spec.bodies:
+    if body.name != "world":
+      body.gravcomp = 1.0
+  for joint in spec.joints:
+    joint.actgravcomp = True
+
+
 def get_rebot_b601_dm_paddle_spec() -> mujoco.MjSpec:
   assert REBOT_B601_DM_PADDLE_XML.exists(), f"Missing {REBOT_B601_DM_PADDLE_XML}"
-  return mujoco.MjSpec.from_file(str(REBOT_B601_DM_PADDLE_XML))
+  spec = mujoco.MjSpec.from_file(str(REBOT_B601_DM_PADDLE_XML))
+  if GRAVITY_COMPENSATION:
+    enable_gravity_compensation(spec)
+  return spec
 
 
 ##
@@ -190,48 +219,50 @@ BALL_CONTACT_STIFFNESS: float = 30000.0
 
 # (damping, e) pairs. Measured with MuJoCo Warp 3.11 at SIM_TIMESTEP = 1/360 s,
 # stiffness 30000, dropping from 0.25 m (impact ~2.2 m/s) onto the paddle held at
-# HOME by its PD control, with no air.  Re-measure whenever MuJoCo Warp changes:
-# its contact solver can change this mapping. CPU MuJoCo scripts see higher e.
+# HOME by its PD control + gravity compensation, with no air.  Re-measure whenever
+# MuJoCo Warp changes: its contact solver can change this mapping.
+# The previous table (max e ~= 0.73) was measured without gravity compensation: the
+# arm sagged and tilted the paddle ~20 deg, so the ball bounced off sideways and
+# rose less (cos(40 deg) ~= 0.77), which read as a lower e.
 RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
-  (0.0, 0.729),
-  (2.5, 0.708),
-  (5.0, 0.688),
-  (10.0, 0.649),
-  (15.0, 0.620),
-  (20.0, 0.595),
-  (25.0, 0.569),
-  (30.0, 0.544),
-  (35.0, 0.518),
-  (40.0, 0.493),
-  (45.0, 0.469),
-  (50.0, 0.444),
-  (55.0, 0.420),
-  (60.0, 0.396),
-  (65.0, 0.373),
-  (70.0, 0.351),
-  (75.0, 0.329),
-  (80.0, 0.311),
-  (85.0, 0.294),
-  (90.0, 0.277),
-  (95.0, 0.263),
-  (100.0, 0.250),
-  (105.0, 0.236),
-  (110.0, 0.222),
-  (115.0, 0.208),
-  (120.0, 0.195),
-  (125.0, 0.181),
-  (130.0, 0.167),
-  (135.0, 0.153),
-  (140.0, 0.139),
-  (145.0, 0.124),
+  (0.0, 0.998),
+  (2.5, 0.964),
+  (5.0, 0.941),
+  (10.0, 0.892),
+  (15.0, 0.842),
+  (20.0, 0.800),
+  (25.0, 0.766),
+  (30.0, 0.735),
+  (35.0, 0.704),
+  (40.0, 0.676),
+  (45.0, 0.646),
+  (50.0, 0.622),
+  (55.0, 0.590),
+  (60.0, 0.563),
+  (65.0, 0.537),
+  (70.0, 0.511),
+  (75.0, 0.486),
+  (80.0, 0.461),
+  (85.0, 0.438),
+  (90.0, 0.415),
+  (95.0, 0.395),
+  (100.0, 0.379),
+  (105.0, 0.365),
+  (110.0, 0.359),
+  (115.0, 0.344),
+  (120.0, 0.321),
+  (125.0, 0.313),
+  (130.0, 0.294),
+  (135.0, 0.282),
+  (140.0, 0.268),
+  (145.0, 0.262),
 )
 
 # Domain randomization range for e (sampled uniformly per episode) and the nominal
 # value used when DR is off (play mode, standalone scripts).
 # Real measurement (A-1): ball dropped onto the paddle held by the arm bounced back to
 # 0.4x the drop height -> e = sqrt(h1 / h0) = sqrt(0.4) ~= 0.63. Range is +/-0.09
-# around it (0.72 is about the max reachable: e ~= 0.73 even at zero contact damping,
-# because the arm held by the soft MIT_SAFE_GAINS gives way and absorbs energy).
+# around it.
 RESTITUTION_RANGE: tuple[float, float] = (0.54, 0.72)
 NOMINAL_RESTITUTION: float = 0.63
 

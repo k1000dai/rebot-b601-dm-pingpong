@@ -33,6 +33,12 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   """Probability that a camera frame is lost. The policy does not run for that frame,
   so the motors keep the previous target until the next frame (1/90 s later)."""
 
+  gravity_compensation: bool = False
+  """Whether the robot model compensates its own weight through the joint motors
+  (``GRAVITY_COMPENSATION`` in rebot_b601_dm_constants). The compensation itself is
+  set in the robot spec; this field records it in params/env.yaml so the real robot
+  adds the same gravity feed-forward torque, and is checked against the model."""
+
   actuator_correction_json: str | None = None
   """Optional actuator correction JSON.
 
@@ -70,6 +76,14 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
 
   def __init__(self, cfg: CameraTriggeredJointPositionActionCfg, env: ManagerBasedRlEnv):
     super().__init__(cfg=cfg, env=env)
+    # The real robot trusts this field, so it must describe the simulated model.
+    jnt_ids = self._entity.indexing.joint_ids[self._target_ids].cpu().numpy()
+    model_gravcomp = bool(env.sim.mj_model.jnt_actgravcomp[jnt_ids].all())
+    if model_gravcomp != cfg.gravity_compensation:
+      raise ValueError(
+        f"gravity_compensation={cfg.gravity_compensation} in the action cfg, but the "
+        f"robot model has actuator gravity compensation={model_gravcomp}"
+      )
     n, dev = self.num_envs, self.device
     # Before the first policy step the motors hold the default pose (raw action 0).
     self._processed_actions = self._target_from_raw(self._raw_actions).clone()

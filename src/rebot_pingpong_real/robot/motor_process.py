@@ -53,6 +53,8 @@ class MotorProcessArgs:
   """Joint limits from the MJCF [rad]."""
   upper: list[float]
   log_path: str | None
+  gravity_compensation: bool = False
+  """Add the arm's gravity torque g(q) as MIT feed-forward (as in training)."""
 
 
 class _MinJerk:
@@ -120,6 +122,13 @@ class MotorProcess:
     self.q = self.home.copy()
     self.n_step_clamped = 0
     self._parent_pid = os.getppid()
+    self.gravity = None
+    if args.gravity_compensation:
+      if self.cfg.mode != "mit":
+        raise ValueError("gravity_compensation needs motors.mode = 'mit'")
+      from rebot_pingpong_real.robot.gravity import GravityModel  # imports mujoco
+
+      self.gravity = GravityModel()
 
   # ------------------------------------------------------------------ helpers
 
@@ -158,9 +167,15 @@ class MotorProcess:
       self.n_step_clamped += 1
     return self.target + step
 
+  def _send(self, target: np.ndarray) -> None:
+    # g(q) at the latest measured angles (one loop old, like the simulated
+    # gravcomp that uses the current state).
+    tau_ff = None if self.gravity is None else self.gravity(self.q)
+    self.bus.send(target, tau_ff)
+
   def _io(self, t_loop: float) -> bool:
     """Send the target, read and publish feedback. False if feedback is bad."""
-    self.bus.send(self.target)
+    self._send(self.target)
     fb = self.bus.read()
     t = now()
     if fb is None:
@@ -216,7 +231,7 @@ class MotorProcess:
       for scale in scales:
         self.bus.set_mit_gain_scale(float(scale))
         t = now()
-        self.bus.send(self.rest)
+        self._send(self.rest)
         fb = self.bus.read()
         if fb is not None:
           self.q = fb.q
@@ -317,7 +332,7 @@ class MotorProcess:
     while not self.shm.shutdown_requested and self._parent_alive():
       t = now()
       try:
-        self.bus.send(self.target)
+        self._send(self.target)
         fb = self.bus.read()
         if fb is not None:
           self.q = fb.q

@@ -70,6 +70,17 @@ control:
   stop_after_lost_s: 1.0     # ボールがこれだけ見えないと方策を止めて HOME へ戻す
   home_ramp_s: 1.0
   motor_ready_timeout_s: 60.0
+  # 方策の開始・停止の条件（学習で見たことのない状況で方策を動かさないため）
+  # 距離・高さは「HOME 姿勢のラケット中心」から測る
+  # 開始：下の条件をすべて満たした時だけ方策を始める（sim の出だしに近い状況）
+  start_max_xy_m: 0.10             # ボールの水平距離（sim の出現範囲は各軸 ±6 cm）
+  start_height_range_m: [0.05, 0.60]  # ボールの高さ（sim は 19〜29 cm 上）
+  start_require_falling: true      # ボールが落下中であること（手に持っている・投げ上げ中は×）
+  start_max_speed_xy_m_s: 0.5      # ボールの水平速度（sim は各軸 0.16 m/s 以下）
+  start_max_joint_err_rad: 0.10    # 全関節が HOME からこの範囲内（sim は ±0.05 rad）
+  start_max_joint_speed_rad_s: 0.2 # 腕がほぼ止まっていること
+  # 停止：方策の実行中にボールがこれ以上離れたら、方策を止めて HOME へ戻す（sim は 45 cm で終了）
+  stop_xy_m: 0.30
 
 motors:
   backend: motorbridge       # motorbridge（実機）/ fake（アームなしの動作確認）

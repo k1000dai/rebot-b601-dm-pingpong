@@ -113,6 +113,8 @@ class TrainingSpec:
   clip_actions: float | None
   stiffness: np.ndarray
   damping: np.ndarray
+  gravity_compensation: bool
+  """Trained with the arm's weight compensated by the motors (feed-forward g(q))."""
   policy_dt: float
   actor_cfg: dict[str, Any]
   obs_groups: dict[str, list[str]]
@@ -159,6 +161,8 @@ class TrainingSpec:
       clip_actions=agent.get("clip_actions"),
       stiffness=kp,
       damping=kd,
+      # Absent in runs trained before gravity compensation existed -> False.
+      gravity_compensation=bool(act.get("gravity_compensation", False)),
       policy_dt=dt,
       actor_cfg=dict(agent["actor"]),
       obs_groups=obs_groups,
@@ -199,7 +203,8 @@ class TrainingSpec:
       f"  HOME pose       : {np.round(self.default_joint_pos, 3).tolist()}\n"
       f"  action scale    : {self.action_scale.tolist()}\n"
       f"  sim PD kp       : {np.round(self.stiffness, 2).tolist()}\n"
-      f"  sim PD kd       : {np.round(self.damping, 3).tolist()}"
+      f"  sim PD kd       : {np.round(self.damping, 3).tolist()}\n"
+      f"  gravity comp.   : {'ON' if self.gravity_compensation else 'OFF'}"
     )
 
 

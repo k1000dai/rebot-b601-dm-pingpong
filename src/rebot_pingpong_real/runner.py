@@ -10,9 +10,11 @@ modeled in simulation (ball_state_camera + CameraTriggeredJointPositionAction):
        else: keep the previous target (decided: treated like a dropped frame)
     -> write the target to shared memory and wake the motor process
 
-Episodes: the policy starts at the first valid ball state (last action = 0, as after
-a reset in simulation). If the ball stays invalid for control.stop_after_lost_s, the
-policy stops and the target ramps back to HOME, waiting for the next ball.
+Episodes: the policy starts at the first valid ball state that passes the start
+condition of safety.PolicyGate (ball near and above the HOME paddle and falling, arm
+at rest at HOME, like a reset in simulation; last action = 0). It stops, and the
+target ramps back to HOME, when a valid ball is control.stop_xy_m or farther from the
+HOME paddle center, or when the ball stays invalid for control.stop_after_lost_s.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from rebot_pingpong_real.policy.observation import ObservationBuilder
 from rebot_pingpong_real.robot.kinematics import ArmKinematics
 from rebot_pingpong_real.robot.motor_process import MotorProcessArgs, motor_process_main
 from rebot_pingpong_real.robot.shared_state import MotorStatus, SharedRobotState
+from rebot_pingpong_real.safety import PolicyGate
 
 
 def resolve_gains(cfg: RealRobotCfg, policy: TrainedPolicy) -> tuple[np.ndarray, np.ndarray]:
@@ -56,6 +59,11 @@ def resolve_gains(cfg: RealRobotCfg, policy: TrainedPolicy) -> tuple[np.ndarray,
         print(f"[runner] WARNING (ignored with the fake backend): {msg}")
       else:
         raise ValueError(msg)
+  elif policy.spec.gravity_compensation and m.backend != "fake":
+    raise ValueError(
+      "The policy was trained with gravity compensation, which needs the MIT-mode "
+      "feed-forward torque: set motors.mode: mit."
+    )
   return kp, kd
 
 
@@ -97,6 +105,10 @@ class RealRobotRunner:
     self.kin = ArmKinematics()
     self.kin_hit = ArmKinematics()  # Separate MjData for the hit-detection queries.
     self.home = self.policy.spec.default_joint_pos.copy()
+    home_center = self.kin.paddle(self.home).pos
+    self.gate = PolicyGate(cfg.control, home_center, self.home)
+    print(f"[runner] HOME paddle center {np.round(home_center, 3).tolist()} m: policy starts "
+          f"within {cfg.control.start_max_xy_m * 100:.0f} cm, stops at {cfg.control.stop_xy_m * 100:.0f} cm")
     self.kp, self.kd = resolve_gains(cfg, self.policy)
     self.shm: SharedRobotState | None = None
     self.proc: mp.Process | None = None
@@ -116,6 +128,8 @@ class RealRobotRunner:
       lower=self.kin.lower.tolist(),
       upper=self.kin.upper.tolist(),
       log_path=str(self.log_dir / "motor_log.npz"),
+      # Same feed-forward as the training env (read from the run's env.yaml).
+      gravity_compensation=self.policy.spec.gravity_compensation and self.cfg.motors.backend != "fake",
     )
     self.proc = ctx.Process(target=motor_process_main, args=(args, self.cmd_event), name="motor")
     self.proc.start()
@@ -205,6 +219,7 @@ class RealRobotRunner:
       active = False
       lost_since: float | None = None
       ramp: tuple[np.ndarray, float] | None = None
+      last_gate_msg, last_gate_print = "", 0.0
       n_frames = 0
       while True:
         frame = cam.read()
@@ -227,10 +242,27 @@ class RealRobotRunner:
         t_inf_ms = np.nan
         ran_policy = False
 
-        if ball.valid:
-          if not active:
-            active, last_action, ramp = True, np.zeros_like(last_action), None
-            print(f"[runner] ball seen: policy ON (segment {ball.segment_id})")
+        # Policy gate (safety.py): start only on sim-like inputs, stop on a far ball.
+        gate_msg = ""
+        if active:
+          stop = self.gate.stop_reason(ball)
+          if stop is not None:
+            active, ramp, lost_since = False, (target.copy(), now()), None
+            gate_msg = stop
+            print(f"[runner] policy OFF ({stop}): returning to HOME")
+        elif ball.valid:
+          why = "returning to HOME" if ramp is not None else self.gate.start_reason(ball, q, dq)
+          if why is None:
+            active, last_action = True, np.zeros_like(last_action)
+            print(f"[runner] ball in start zone: policy ON (segment {ball.segment_id})")
+          else:
+            gate_msg = why
+            t_now = time.monotonic()
+            if why != last_gate_msg and t_now - last_gate_print > 0.5:
+              print(f"[runner] waiting to start: {why}")
+              last_gate_msg, last_gate_print = why, t_now
+
+        if active and ball.valid:
           lost_since = None
           obs = self.builder.build(q, dq, paddle, ball, last_action)
           t0 = time.perf_counter()
@@ -259,6 +291,7 @@ class RealRobotRunner:
           t_command=t_cmd, command_number=cmd_no,
           detected=ball.detected, valid=ball.valid, segment=ball.segment_id,
           hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy,
+          gate=gate_msg, ball_home_xy=self.gate.xy_dist(ball),
           ball_pos=ball.pos, ball_vel=ball.vel, q=q, dq=dq, paddle_pos=paddle.pos,
           action=last_action, target=target,
           t_detect_ms=res.timings_ms["detect"], t_localize_ms=res.timings_ms["localize"],

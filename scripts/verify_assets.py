@@ -40,6 +40,7 @@ from rebot_pingpong.robots.rebot_b601_dm_constants import (
   RESTITUTION_RANGE,
   SIM_TIMESTEP,
   ball_contact_solref,
+  get_rebot_b601_dm_paddle_spec,
   restitution_to_damping,
 )
 
@@ -95,7 +96,8 @@ def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
   )
 
   # Attach robot + paddle
-  robot_spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
+  # Same arm spec as the mjlab env (incl. gravity compensation when enabled).
+  robot_spec = get_rebot_b601_dm_paddle_spec()
   for idx, jname in enumerate(JOINT_NAMES):
     jnt = robot_spec.joint(jname)
     jnt.armature = float(ARMATURES[idx])
@@ -106,8 +108,10 @@ def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
       trntype=mujoco.mjtTrn.mjTRN_JOINT,
     )
     act.set_to_position(kp=kp, kv=kv)
-    act.forcelimited = True
-    act.forcerange = [-float(EFFORT_LIMITS[idx]), float(EFFORT_LIMITS[idx])]
+    # Like mjlab: the motor torque limit clamps the joint's total actuator torque
+    # (PD + gravity compensation), not the PD term alone.
+    jnt.actfrclimited = mujoco.mjtLimited.mjLIMITED_TRUE
+    jnt.actfrcrange = [-float(EFFORT_LIMITS[idx]), float(EFFORT_LIMITS[idx])]
 
   robot_frame = scene.worldbody.add_frame(pos=[0.0, 0.0, 0.0])
   scene.attach(robot_spec, frame=robot_frame, prefix="robot/")
@@ -276,12 +280,8 @@ def measure_restitution_mjwarp(
     env.close()
 
 
-<<<<<<< HEAD
-# Covers the complete domain-randomization range e=[0.4, 0.7].
+# Covers e ~= 1.0 down to ~0.26, including the whole RESTITUTION_RANGE.
 CALIB_DAMPINGS = np.concatenate((np.array([0.0, 2.5]), np.arange(5.0, 150.0, 5.0)))
-=======
-CALIB_DAMPINGS = np.arange(0.0, 150.0, 5.0)
->>>>>>> f6c7e38 (反発係数とその周辺を実測値に変更)
 
 
 def run_calibration() -> None:
@@ -410,8 +410,12 @@ def run_tonton_demo(model: mujoco.MjModel, data: mujoco.MjData, duration_s: floa
       model.jnt_range[:6, 0] + 0.05,
       model.jnt_range[:6, 1] - 0.05,
     )
-    # Gravity feedforward so the PD controller holds the paddle dead-level
-    data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
+    # The actuators already add the gravity torque when the arm spec has gravity
+    # compensation (as in training); otherwise feed it forward through the target.
+    if model.jnt_actgravcomp[:6].all():
+      data.ctrl[:6] = q_des
+    else:
+      data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
     mujoco.mj_step(model, data)
 
     # Detect paddle-ball contact

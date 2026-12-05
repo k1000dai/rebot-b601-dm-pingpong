@@ -171,6 +171,24 @@ class ControlCfg:
   home_ramp_s: float = 1.0
   motor_ready_timeout_s: float = 60.0
 
+  # Policy gate (safety.PolicyGate): run the policy only on inputs close to the
+  # training data. Distances are from the paddle center at the HOME pose.
+  start_max_xy_m: float = 0.10
+  """Start: the ball is at most this far horizontally (sim spawn: +-6 cm per axis)."""
+  start_height_range_m: tuple[float, float] = (0.05, 0.60)
+  """Start: the ball is this high above the paddle (sim spawn: 19..29 cm)."""
+  start_require_falling: bool = True
+  """Start: the ball moves down (a ball still in the hand or tossed up does not count)."""
+  start_max_speed_xy_m_s: float = 0.5
+  """Start: horizontal ball speed (sim spawn: <= 0.16 m/s per axis)."""
+  start_max_joint_err_rad: float = 0.10
+  """Start: every joint is this close to HOME (sim reset: HOME +- 0.05 rad)."""
+  start_max_joint_speed_rad_s: float = 0.2
+  """Start: the arm is (almost) at rest (sim reset: zero joint velocity)."""
+  stop_xy_m: float = 0.30
+  """Stop: a valid ball this far horizontally stops the policy and returns to HOME
+  (sim ends the episode at 45 cm). Must be larger than start_max_xy_m."""
+
 
 @dataclass
 class JointMotorCfg:

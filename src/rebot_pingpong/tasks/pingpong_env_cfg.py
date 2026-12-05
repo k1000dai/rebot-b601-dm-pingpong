@@ -22,6 +22,7 @@ from rebot_pingpong.robots.rebot_b601_dm_constants import (
   AIR_DENSITY,
   BALL_CONTACT_STIFFNESS,
   DECIMATION,
+  GRAVITY_COMPENSATION,
   HOME_PADDLE_CENTER_POS,
   JOINT_MIN_EFFECTIVE_STEP,
   REBOT_B601_DM_ACTION_SCALE,
@@ -119,6 +120,8 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       use_default_offset=True,
       max_trigger_delay_substeps=1,
       frame_drop_prob=0.01,
+      # Recorded in params/env.yaml so the real robot adds the same feed-forward.
+      gravity_compensation=GRAVITY_COMPENSATION,
     )
   }
 
@@ -171,10 +174,10 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
           HOME_PADDLE_CENTER_POS[1],
           HOME_PADDLE_CENTER_POS[2] + 0.23,
         ),
-        "xy_range": (-0.03, 0.03),
+        "xy_range": (-0.06, 0.06),
         "z_range": (-0.04, 0.06),
-        "vel_xy_range": (-0.08, 0.08),
-        "vel_z_range": (-0.10, 0.10),
+        "vel_xy_range": (-0.16, 0.16),
+        "vel_z_range": (-0.50, 0.50),
       },
     ),
   }

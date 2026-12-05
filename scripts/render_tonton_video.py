@@ -11,10 +11,12 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from rebot_pingpong.robots.rebot_b601_dm_constants import ARM_ACTUATORS
+from rebot_pingpong.robots.rebot_b601_dm_constants import (
+  ARM_ACTUATORS,
+  get_rebot_b601_dm_paddle_spec,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ROBOT_XML = PROJECT_ROOT / "assets" / "rebot_b601_dm_paddle" / "rebot_b601_dm_paddle.xml"
 BALL_XML = PROJECT_ROOT / "assets" / "ping_pong_ball" / "model.xml"
 
 HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=np.float64)
@@ -77,7 +79,8 @@ def build_render_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
   )
 
   # Robot + paddle
-  robot_spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
+  # Same arm spec as the mjlab env (incl. gravity compensation when enabled).
+  robot_spec = get_rebot_b601_dm_paddle_spec()
   for idx, jname in enumerate(JOINT_NAMES):
     jnt = robot_spec.joint(jname)
     jnt.armature = float(ARMATURES[idx])
@@ -88,8 +91,10 @@ def build_render_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
       trntype=mujoco.mjtTrn.mjTRN_JOINT,
     )
     act.set_to_position(kp=kp, kv=kv)
-    act.forcelimited = True
-    act.forcerange = [-float(EFFORT_LIMITS[idx]), float(EFFORT_LIMITS[idx])]
+    # Like mjlab: the motor torque limit clamps the joint's total actuator torque
+    # (PD + gravity compensation), not the PD term alone.
+    jnt.actfrclimited = mujoco.mjtLimited.mjLIMITED_TRUE
+    jnt.actfrcrange = [-float(EFFORT_LIMITS[idx]), float(EFFORT_LIMITS[idx])]
 
   robot_frame = scene.worldbody.add_frame(pos=[0.0, 0.0, 0.0])
   scene.attach(robot_spec, frame=robot_frame, prefix="robot/")
@@ -209,7 +214,12 @@ def render_video(
           model.jnt_range[:6, 0] + 0.05,
           model.jnt_range[:6, 1] - 0.05,
         )
-        data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
+        # The actuators already add the gravity torque when the arm spec has gravity
+        # compensation (as in training); otherwise feed it forward through the target.
+        if model.jnt_actgravcomp[:6].all():
+          data.ctrl[:6] = q_des
+        else:
+          data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
         mujoco.mj_step(model, data)
 
         # Count bounces
