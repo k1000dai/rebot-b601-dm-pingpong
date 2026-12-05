@@ -264,7 +264,8 @@ def measure_restitution_mjwarp(
     env.close()
 
 
-CALIB_DAMPINGS = np.arange(15.0, 150.0, 5.0)
+# Covers the complete domain-randomization range e=[0.4, 0.7].
+CALIB_DAMPINGS = np.arange(5.0, 150.0, 5.0)
 
 
 def run_calibration() -> None:

@@ -187,37 +187,40 @@ SIM_TIMESTEP: float = 1.0 / (POLICY_HZ * DECIMATION)
 # came out the other side. e depends on b / (2*sqrt(k)), so b scales with sqrt(k).
 BALL_CONTACT_STIFFNESS: float = 30000.0
 
-# (damping, e) pairs. Measured with MuJoCo Warp at SIM_TIMESTEP = 1/360 s, stiffness
-# 30000, drop from 0.25 m (impact ~2.2 m/s) onto the paddle held at HOME by its PD
-# control, no air. CPU MuJoCo scripts (render_tonton_video.py etc.) will see higher e.
+# (damping, e) pairs. Measured with MuJoCo Warp 3.11 at SIM_TIMESTEP = 1/360 s,
+# stiffness 30000, dropping from 0.25 m (impact ~2.2 m/s) onto the paddle held at
+# HOME by its PD control, with no air.  Re-measure whenever MuJoCo Warp changes:
+# its contact solver can change this mapping. CPU MuJoCo scripts see higher e.
 RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
-  (15.0, 0.819),
-  (20.0, 0.776),
-  (25.0, 0.746),
-  (30.0, 0.716),
-  (35.0, 0.686),
-  (40.0, 0.657),
-  (45.0, 0.628),
-  (50.0, 0.600),
-  (55.0, 0.573),
-  (60.0, 0.546),
-  (65.0, 0.520),
-  (70.0, 0.494),
-  (75.0, 0.470),
-  (80.0, 0.446),
-  (85.0, 0.422),
-  (90.0, 0.400),
-  (95.0, 0.382),
-  (100.0, 0.367),
-  (105.0, 0.353),
-  (110.0, 0.339),
-  (115.0, 0.324),
-  (120.0, 0.310),
-  (125.0, 0.297),
-  (130.0, 0.283),
-  (135.0, 0.269),
-  (140.0, 0.256),
-  (145.0, 0.243),
+  (5.0, 0.688),
+  (10.0, 0.649),
+  (15.0, 0.620),
+  (20.0, 0.595),
+  (25.0, 0.569),
+  (30.0, 0.544),
+  (35.0, 0.518),
+  (40.0, 0.493),
+  (45.0, 0.469),
+  (50.0, 0.444),
+  (55.0, 0.420),
+  (60.0, 0.396),
+  (65.0, 0.373),
+  (70.0, 0.351),
+  (75.0, 0.329),
+  (80.0, 0.311),
+  (85.0, 0.294),
+  (90.0, 0.277),
+  (95.0, 0.263),
+  (100.0, 0.250),
+  (105.0, 0.236),
+  (110.0, 0.222),
+  (115.0, 0.208),
+  (120.0, 0.195),
+  (125.0, 0.181),
+  (130.0, 0.167),
+  (135.0, 0.153),
+  (140.0, 0.139),
+  (145.0, 0.124),
 )
 
 # Domain randomization range for e (sampled uniformly per episode) and the nominal
