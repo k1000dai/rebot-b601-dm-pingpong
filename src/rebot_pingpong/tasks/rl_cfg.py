@@ -39,6 +39,10 @@ def rebot_b601_dm_pingpong_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
       max_grad_norm=1.0,
     ),
     experiment_name="rebot_b601_dm_pingpong",
+    # Keep training self-contained on the robot PC.  The currently supported
+    # W&B client removed the start_method setting used by rsl_rl, whereas the
+    # local TensorBoard writer needs no account or network service.
+    logger="tensorboard",
     save_interval=100,
     num_steps_per_env=32,
     max_iterations=3_000,
