@@ -131,6 +131,22 @@ def _ramp(bus: MotorbridgeBus, q0: np.ndarray, q1: np.ndarray, speed: float, hz:
     time.sleep(1.0 / hz)
 
 
+def _soft_disable(bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float) -> None:
+  """Hold the rest pose while easing MIT gains down before torque is cut."""
+  if cfg.mode != "mit" or cfg.soft_disable_duration_s <= 0.0:
+    bus.disable()
+    return
+  n = max(2, int(cfg.soft_disable_duration_s * hz))
+  try:
+    for scale in np.linspace(1.0, cfg.soft_disable_min_gain_scale, n):
+      bus.set_mit_gain_scale(float(scale))
+      bus.send(q_hold)
+      time.sleep(1.0 / hz)
+  finally:
+    bus.set_mit_gain_scale(1.0)
+    bus.disable()
+
+
 def real(args: argparse.Namespace) -> Path:
   if not args.i_understand_this_moves_the_arm:
     raise SystemExit("Refusing to enable motors: add --i-understand-this-moves-the-arm")
@@ -187,7 +203,8 @@ def real(args: argparse.Namespace) -> Path:
         if current is not None:
           _ramp(bus, current.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, [])
     finally:
-      bus.disable()
+      if enabled:
+        _soft_disable(bus, cfg.motors, HOME, args.hz)
       bus.close()
 
 

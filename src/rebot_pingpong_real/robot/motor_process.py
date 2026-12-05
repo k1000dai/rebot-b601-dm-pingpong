@@ -198,6 +198,34 @@ class MotorProcess:
         return False
       self._sleep_until_next(t)
 
+  def _soft_disable(self) -> None:
+    """Release MIT holding torque gradually after reaching the rest pose."""
+    assert self.bus is not None
+    cfg = self.cfg
+    if cfg.mode != "mit" or cfg.soft_disable_duration_s <= 0.0:
+      self.bus.disable()
+      return
+    n = max(2, int(cfg.soft_disable_duration_s * cfg.loop_hz))
+    scales = np.linspace(1.0, cfg.soft_disable_min_gain_scale, n)
+    print(
+      f"[motor] soft release over {cfg.soft_disable_duration_s:.1f}s "
+      f"to {cfg.soft_disable_min_gain_scale:.0%} MIT gains",
+      flush=True,
+    )
+    try:
+      for scale in scales:
+        self.bus.set_mit_gain_scale(float(scale))
+        t = now()
+        self.bus.send(self.rest)
+        fb = self.bus.read()
+        if fb is not None:
+          self.q = fb.q
+          self.shm.write_joint_state(t, fb.q, fb.dq, fb.tau)
+        self._sleep_until_next(t)
+    finally:
+      self.bus.set_mit_gain_scale(1.0)
+      self.bus.disable()
+
   # ------------------------------------------------------------------ main
 
   def run(self) -> None:
@@ -311,7 +339,7 @@ class MotorProcess:
     if not ok:
       print("[motor] could not reach the rest pose", flush=True)
     if self.cfg.disable_on_exit:
-      self.bus.disable()
+      self._soft_disable()
       print("[motor] motors disabled", flush=True)
     self._set_status(MotorStatus.STOPPED)
 

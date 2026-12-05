@@ -102,5 +102,7 @@ motors:
   startup_limit_tolerance_rad: 0.2
   homing_speed_rad_s: 0.3
   rest_pose: null            # 終了時に戻る姿勢。null = HOME。脱力しても安全な姿勢にすること
+  soft_disable_duration_s: 2.0       # MIT時はこの時間をかけて保持ゲインを下げてから脱力する
+  soft_disable_min_gain_scale: 0.05  # 脱力直前の kp / kd の割合。0 にすると最後に急に脱力する
   disable_on_exit: true
   log_max_s: 600.0

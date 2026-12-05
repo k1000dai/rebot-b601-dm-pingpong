@@ -232,6 +232,12 @@ class MotorCfg:
   homing_speed_rad_s: float = 0.3
   rest_pose: list[float] | None = None
   """Pose to move to before the motors are disabled at the end. None = HOME."""
+  soft_disable_duration_s: float = 2.0
+  """MIT mode only: gradually reduce holding gains over this duration before
+  disabling the motors. Set 0 only when an immediate torque cut is required."""
+  soft_disable_min_gain_scale: float = 0.05
+  """Final fraction of MIT kp/kd immediately before disable.  Keep this non-zero
+  so the arm releases gradually from the rest pose rather than dropping at once."""
   disable_on_exit: bool = True
   log_max_s: float = 600.0
 

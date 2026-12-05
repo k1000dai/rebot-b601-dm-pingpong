@@ -42,6 +42,7 @@ class MotorBus:
   def send(self, q_target: np.ndarray) -> None: ...
   def read(self) -> JointFeedback | None: ...
   def request_feedback(self) -> None: ...
+  def set_mit_gain_scale(self, scale: float) -> None: ...
   def close(self) -> None: ...
 
   def wait_feedback(self, timeout_s: float = 1.0) -> JointFeedback:
@@ -61,6 +62,9 @@ class MotorbridgeBus(MotorBus):
     self.cfg = cfg
     self.kp = np.asarray(kp, float)
     self.kd = np.asarray(kd, float)
+    self._base_kp = self.kp.copy()
+    self._base_kd = self.kd.copy()
+    self._mit_gain_scale = 1.0
     self.dir = np.array([j.direction for j in cfg.joints], float)
     self.off = np.array([j.offset_rad for j in cfg.joints], float)
     self.vlim = np.asarray(cfg.pos_vel_vlim, float)
@@ -92,7 +96,11 @@ class MotorbridgeBus(MotorBus):
     if self.cfg.mode == "mit":
       # tau = kp * (q* - q) + kd * (0 - dq): the same PD as the simulation actuator.
       for i, m in enumerate(self._motors):
-        m.send_mit(float(q_motor[i]), 0.0, float(self.kp[i]), float(self.kd[i]), 0.0)
+        m.send_mit(
+          float(q_motor[i]), 0.0,
+          float(self._base_kp[i] * self._mit_gain_scale),
+          float(self._base_kd[i] * self._mit_gain_scale), 0.0,
+        )
     else:
       for i, m in enumerate(self._motors):
         m.send_pos_vel(float(q_motor[i]), float(self.vlim[i]))
@@ -100,6 +108,10 @@ class MotorbridgeBus(MotorBus):
   def request_feedback(self) -> None:
     for m in self._motors:
       m.request_feedback()
+
+  def set_mit_gain_scale(self, scale: float) -> None:
+    """Scale holding stiffness/damping for a controlled MIT-mode release."""
+    self._mit_gain_scale = float(np.clip(scale, 0.0, 1.0))
 
   def read(self) -> JointFeedback | None:
     if self.cfg.poll_feedback:
@@ -159,6 +171,9 @@ class FakeBus(MotorBus):
     self.target = np.asarray(q_target, float).copy()
 
   def request_feedback(self) -> None:
+    pass
+
+  def set_mit_gain_scale(self, scale: float) -> None:
     pass
 
   def read(self) -> JointFeedback:
