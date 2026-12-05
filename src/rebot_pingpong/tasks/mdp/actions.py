@@ -34,10 +34,13 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   so the motors keep the previous target until the next frame (1/90 s later)."""
 
   actuator_correction_json: str | None = None
-  """Optional JSON produced by fit_sim_to_real_actuator.py. When supplied, the
-  identified first-order lag and position deadband are applied to that joint's
-  target inside simulation. This is disabled by default so existing checkpoints
-  remain reproducible."""
+  """Optional actuator correction JSON.
+
+  A single file produced by ``fit_sim_to_real_actuator.py`` corrects one joint.
+  A cycle manifest can instead contain ``{"corrections": [...]}``, where each
+  item has that same schema, to correct several joints at once.  This is disabled
+  by default so existing checkpoints remain reproducible.
+  """
 
   def build(self, env: ManagerBasedRlEnv) -> CameraTriggeredJointPositionAction:
     return CameraTriggeredJointPositionAction(self, env)
@@ -74,27 +77,35 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._delay = torch.zeros(n, dtype=torch.long, device=dev)
     self._substep = 0
     self._physics_dt = float(env.physics_dt)
-    self._correction: dict[str, float | int] | None = None
+    self._corrections: list[dict[str, float | int]] = []
     self._correction_q = self._processed_actions.clone()
     self._correction_dq = torch.zeros_like(self._processed_actions)
     if cfg.actuator_correction_json is not None:
       path = Path(cfg.actuator_correction_json)
       data = json.loads(path.read_text())
+      entries = data["corrections"] if "corrections" in data else [data]
+      if not isinstance(entries, list) or not entries:
+        raise ValueError(f"Actuator correction {path} has no corrections")
       required = {"joint", "tau_s", "gain_per_s", "deadband_rad"}
-      missing = required - set(data)
-      if missing:
-        raise ValueError(f"Actuator correction {path} is missing {sorted(missing)}")
-      joint_id = int(data["joint"]) - 1
       target_ids = self._target_ids.tolist()
-      if joint_id not in target_ids:
-        raise ValueError(f"Correction joint {joint_id + 1} is not part of this action term")
-      self._correction = {
-        "index": target_ids.index(joint_id),
-        "tau_s": float(data["tau_s"]),
-        "gain_per_s": float(data["gain_per_s"]),
-        "deadband_rad": float(data["deadband_rad"]),
-      }
-      print(f"[action] loaded sim-to-real actuator correction: {path}", flush=True)
+      seen: set[int] = set()
+      for item in entries:
+        missing = required - set(item)
+        if missing:
+          raise ValueError(f"Actuator correction {path} is missing {sorted(missing)}")
+        joint_id = int(item["joint"]) - 1
+        if joint_id in seen:
+          raise ValueError(f"Actuator correction {path} specifies joint {joint_id + 1} twice")
+        if joint_id not in target_ids:
+          raise ValueError(f"Correction joint {joint_id + 1} is not part of this action term")
+        seen.add(joint_id)
+        self._corrections.append({
+          "index": target_ids.index(joint_id),
+          "tau_s": float(item["tau_s"]),
+          "gain_per_s": float(item["gain_per_s"]),
+          "deadband_rad": float(item["deadband_rad"]),
+        })
+      print(f"[action] loaded {len(self._corrections)} sim-to-real actuator correction(s): {path}", flush=True)
 
   def _target_from_raw(self, raw: torch.Tensor) -> torch.Tensor:
     target = raw * self._scale + self._offset
@@ -124,22 +135,22 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     # Called once per physics substep: switch to the new target after the delay.
     use_new = (self._substep >= self._delay).unsqueeze(-1)
     target = torch.where(use_new, self._processed_actions, self._prev_target)
-    if self._correction is not None:
-      c = self._correction
-      i = int(c["index"])
-      q, dq, desired = self._correction_q[:, i], self._correction_dq[:, i], target[:, i]
-      error = desired - q
-      width = 2e-4
-      deadband = float(c["deadband_rad"])
-      drive = torch.tanh(error / width) * torch.nn.functional.softplus(
-        (error.abs() - deadband) / width
-      ) * width
-      decay = torch.exp(torch.full_like(q, -self._physics_dt / float(c["tau_s"])))
-      dq_next = decay * dq + (1.0 - decay) * float(c["gain_per_s"]) * drive
-      q_next = q + self._physics_dt * dq_next
+    if self._corrections:
       target = target.clone()
-      target[:, i] = q_next
-      self._correction_q[:, i], self._correction_dq[:, i] = q_next, dq_next
+      for c in self._corrections:
+        i = int(c["index"])
+        q, dq, desired = self._correction_q[:, i], self._correction_dq[:, i], target[:, i]
+        error = desired - q
+        width = 2e-4
+        deadband = float(c["deadband_rad"])
+        drive = torch.tanh(error / width) * torch.nn.functional.softplus(
+          (error.abs() - deadband) / width
+        ) * width
+        decay = torch.exp(torch.full_like(q, -self._physics_dt / float(c["tau_s"])))
+        dq_next = decay * dq + (1.0 - decay) * float(c["gain_per_s"]) * drive
+        q_next = q + self._physics_dt * dq_next
+        target[:, i] = q_next
+        self._correction_q[:, i], self._correction_dq[:, i] = q_next, dq_next
     self._substep += 1
     encoder_bias = self._entity.data.encoder_bias[:, self._target_ids]
     self._entity.set_joint_position_target(

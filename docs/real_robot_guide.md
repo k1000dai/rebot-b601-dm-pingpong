@@ -121,12 +121,14 @@ uv run python scripts/fit_sim_to_real_actuator.py \
 
 `logs/system_id/joint<N>_<日時>/actuator_correction.json` と `fit.png` に補正モデルと実測・予測の比較が保存されます。関節ごとに複数の振幅・周波数を記録してから、その補正値をPPO学習のモデルへ反映してください。
 
-振動実験・補正モデル同定・補正済みシミュレータでの短いPPO確認を繰り返すには、次の自動サイクルを使えます。各回は開始姿勢へ戻してから段階的に脱力します。
+振動実験・補正モデル同定・補正済みシミュレータでの短いPPO確認を繰り返すには、次の自動サイクルを使えます。各ラウンドは「実機同定 → モデル補正 → 補正済みPPO学習」となり、その学習完了後に次の実機同定を行います。各実機試験は開始姿勢へ戻してから段階的に脱力します。
 
 ~~~bash
 uv run python scripts/run_sim_to_real_cycle.py --joint 6 --rounds 2 \
   --train-iterations 5 --i-understand-this-moves-the-arm
 ~~~
+
+進行状況は `logs/sim_to_real_cycles/joint6_<日時>/status.json` に、最新のモデルは同じディレクトリの `actuator_corrections.json` に保存されます。ジョブが `complete` なら追加の見守りは不要です。`failed` の場合も、実機試験部分は `finally` 節で開始姿勢への復帰と段階的脱力を行います。
 
 この自動サイクルも実機を動かすため、周囲の安全確認と非常停止の準備が済んだときだけ実行してください。
 
