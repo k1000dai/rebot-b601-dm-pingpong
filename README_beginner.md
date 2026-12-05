@@ -63,7 +63,7 @@
 | ファイル | 中身 |
 |---|---|
 | [assets/rebot_b601_dm_paddle/rebot_b601_dm_paddle.xml](assets/rebot_b601_dm_paddle/rebot_b601_dm_paddle.xml) | **学習で使う本命**。6 軸アーム + グリッパ + ラケットを 1 つにまとめたもの |
-| [assets/ping_pong_ball/model.xml](assets/ping_pong_ball/model.xml) | ボール単体（直径 40 mm、2.7 g、反発係数 ≈ 0.80） |
+| [assets/ping_pong_ball/model.xml](assets/ping_pong_ball/model.xml) | ボール単体（直径 40 mm、2.7 g、反発係数 ≈ 0.63。学習中は 0.54〜0.72 でランダム） |
 | [assets/ping_pong_paddle/model.xml](assets/ping_pong_paddle/model.xml) | ラケット単体（確認用） |
 | `assets/*/meshes/` | 見た目用・当たり判定用の 3D 形状 (.stl / .obj) |
 
@@ -126,7 +126,7 @@ mjlab も GPU も使わず、素の MuJoCo だけで動きます。**物理モ�
 
 | スクリプト | 役割 |
 |---|---|
-| [scripts/verify_assets.py](scripts/verify_assets.py) | XML が読み込めるか、反発係数が ≈ 0.8 になるか、手書きの制御（逆運動学）でトントンできるかを試す |
+| [scripts/verify_assets.py](scripts/verify_assets.py) | XML が読み込めるか、反発係数が狙いどおりの値になるか、手書きの制御（逆運動学）でトントンできるかを試す |
 | [scripts/render_tonton_video.py](scripts/render_tonton_video.py) | 手書き制御のトントン動画を書き出す（[media/tonton_demo.mp4](media/tonton_demo.mp4)）。**学習済み方策の動画ではありません** |
 | [scripts/build_paddle_meshes.py](scripts/build_paddle_meshes.py) | ラケットの 3D 形状 (.obj) を生成する |
 

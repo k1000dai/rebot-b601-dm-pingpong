@@ -174,13 +174,14 @@ SIM_TIMESTEP: float = 1.0 / (POLICY_HZ * DECIMATION)
 
 # The bounce is a spring-damper contact in MuJoCo's "direct" solref mode:
 # solref = (-stiffness, -damping). Stiffness is fixed; damping sets how much energy
-# the bounce loses, i.e. e. The mapping damping -> e also depends on the timestep,
-# and even on the physics engine: for the same solref, MuJoCo Warp (GPU, used for
-# training) gives ~0.07 lower e than CPU MuJoCo. So it is *measured* in the mjlab
+# the bounce loses, i.e. e. The mapping damping -> e also depends on the timestep
+# and on the arm: the paddle is held by the soft PD control of joints 1-3, which gives
+# way on impact and absorbs part of the energy. So it is *measured* in the mjlab
 # training env, not computed: run
 #   uv run python scripts/verify_assets.py --calibrate
 # and paste the printed table here whenever SIM_TIMESTEP, the stiffness, solimp,
-# the contact settings or the MuJoCo Warp version change.
+# the contact settings, the arm PD gains (ARM_ACTUATORS) or the MuJoCo Warp version
+# change.
 # Stiffness k is per unit mass (acceleration = -k*penetration - b*velocity), so the
 # contact "rings" at omega = sqrt(k) ~= 173 rad/s: contact lasts ~18 ms (~6.5 physics
 # steps). 12000 was too soft: fast balls (> ~3 m/s) sank through the 10 mm blade and
@@ -227,8 +228,12 @@ RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
 
 # Domain randomization range for e (sampled uniformly per episode) and the nominal
 # value used when DR is off (play mode, standalone scripts).
-RESTITUTION_RANGE: tuple[float, float] = (0.4, 0.7)
-NOMINAL_RESTITUTION: float = 0.55
+# Real measurement (A-1): ball dropped onto the paddle held by the arm bounced back to
+# 0.4x the drop height -> e = sqrt(h1 / h0) = sqrt(0.4) ~= 0.63. Range is +/-0.09
+# around it (0.72 is about the max reachable: e ~= 0.73 even at zero contact damping,
+# because the arm held by the soft MIT_SAFE_GAINS gives way and absorbs energy).
+RESTITUTION_RANGE: tuple[float, float] = (0.54, 0.72)
+NOMINAL_RESTITUTION: float = 0.63
 
 
 def restitution_to_damping(e: float) -> float:

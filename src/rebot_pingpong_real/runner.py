@@ -171,7 +171,7 @@ class RealRobotRunner:
     (self.log_dir / "config.json").write_text(json.dumps(to_dict(cfg), indent=2, default=str))
     (self.log_dir / "training_spec.txt").write_text(self.policy.spec.summary())
     flog = _FrameLog()
-    cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.bag" if self.record_bag else None)
+    cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.db3" if self.record_bag else None)
     renderer = None
     try:
       self._start_motor_process()

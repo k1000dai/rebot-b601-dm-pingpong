@@ -6,10 +6,10 @@ Tests:
   2. Static drop restitution test (measures e = sqrt(h1 / h0) at the RL timestep,
      SIM_TIMESTEP = 1/360 s): checks that RESTITUTION_CALIBRATION (damping -> e) still
      matches the simulation, including the domain-randomization range ends.
-     IMPORTANT: e depends on the physics engine, not only on solref and dt. MuJoCo
-     Warp (GPU, used for RL training) gives ~0.07 lower e than CPU MuJoCo for the
-     same solref. So this test runs in the real mjlab training env (MuJoCo Warp),
-     one drop per parallel env. The CPU MuJoCo value is printed for reference only.
+     e depends not only on solref and dt but also on the arm holding the paddle (its
+     soft PD gains absorb energy). So this test runs in the real mjlab training env
+     (MuJoCo Warp), one drop per parallel env. The CPU MuJoCo value (same gains via
+     ARM_ACTUATORS) is printed for reference and should agree within ~0.01.
   3. Pass-through check (MuJoCo Warp): the highest impact speed at which the paddle
      still stops the ball.
   4. 4-second closed-loop Jacobian-IK 'tonton' bouncing rollout with Damiao PD control.
@@ -33,6 +33,7 @@ import numpy as np
 import torch
 
 from rebot_pingpong.robots.rebot_b601_dm_constants import (
+  ARM_ACTUATORS,
   BALL_CONTACT_STIFFNESS,
   NOMINAL_RESTITUTION,
   RESTITUTION_CALIBRATION,
@@ -51,9 +52,14 @@ HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=np.float64)
 BALL_RADIUS = 0.020
 CALIB_DROP_H = 0.25  # [m] -> impact ~2.2 m/s, similar to bouncing ~0.22 m high.
 CONTACT_GEOMS = ("ball/ping_pong_ball_collision", "robot/paddle_blade_collision")
-EFFECTIVE_INERTIAS = np.array([0.14148, 0.65426, 0.31247, 0.06536, 0.03205, 0.01077])
-EFFORT_LIMITS = np.array([28.0, 28.0, 28.0, 10.0, 10.0, 10.0])
-ARMATURES = np.array([0.032, 0.032, 0.032, 0.0018, 0.0018, 0.0018])
+# Same PD gains, torque limits and armature as the mjlab training env (ARM_ACTUATORS),
+# so the arm gives way to the ball exactly like in training.
+JOINT_NAMES = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
+_ACT = {a.target_names_expr[0]: a for a in ARM_ACTUATORS}
+KP = np.array([_ACT[j].stiffness for j in JOINT_NAMES])
+KV = np.array([_ACT[j].damping for j in JOINT_NAMES])
+EFFORT_LIMITS = np.array([_ACT[j].effort_limit for j in JOINT_NAMES])
+ARMATURES = np.array([_ACT[j].armature for j in JOINT_NAMES])
 
 
 def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
@@ -90,12 +96,10 @@ def build_test_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
 
   # Attach robot + paddle
   robot_spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
-  nat_freq = 4.0 * 2.0 * math.pi
-  for idx, jname in enumerate(["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]):
+  for idx, jname in enumerate(JOINT_NAMES):
     jnt = robot_spec.joint(jname)
     jnt.armature = float(ARMATURES[idx])
-    kp = float(EFFECTIVE_INERTIAS[idx] * nat_freq**2)
-    kv = float(2.0 * 1.0 * EFFECTIVE_INERTIAS[idx] * nat_freq)
+    kp, kv = float(KP[idx]), float(KV[idx])
     act = robot_spec.add_actuator(
       name=f"{jname}_pos",
       target=jname,
@@ -146,9 +150,17 @@ def measure_restitution(
   mujoco.mj_forward(model, data)
 
   site_id = model.site("robot/paddle_center").id
-  paddle_pos = data.site_xpos[site_id].copy()
   ball_qpos_adr = model.joint("ball/ball_freejoint").qposadr[0]
   ball_dof_adr = model.joint("ball/ball_freejoint").dofadr[0]
+  # Let the PD controller settle the paddle at HOME first (as the MuJoCo Warp test
+  # does): with the soft joint1-3 gains the arm sags under gravity. Park the ball
+  # far away meanwhile so it does not land on the paddle.
+  for _ in range(int(1.0 / model.opt.timestep)):
+    data.qpos[ball_qpos_adr : ball_qpos_adr + 3] = [2.0, 0.0, 3.0]
+    data.qvel[ball_dof_adr : ball_dof_adr + 6] = 0.0
+    mujoco.mj_step(model, data)
+  paddle_pos = data.site_xpos[site_id].copy()
+  data.qvel[ball_dof_adr : ball_dof_adr + 6] = 0.0
   data.qpos[ball_qpos_adr : ball_qpos_adr + 3] = [
     paddle_pos[0],
     paddle_pos[1],
@@ -264,8 +276,12 @@ def measure_restitution_mjwarp(
     env.close()
 
 
+<<<<<<< HEAD
 # Covers the complete domain-randomization range e=[0.4, 0.7].
 CALIB_DAMPINGS = np.concatenate((np.array([0.0, 2.5]), np.arange(5.0, 150.0, 5.0)))
+=======
+CALIB_DAMPINGS = np.arange(0.0, 150.0, 5.0)
+>>>>>>> f6c7e38 (反発係数とその周辺を実測値に変更)
 
 
 def run_calibration() -> None:
@@ -395,8 +411,7 @@ def run_tonton_demo(model: mujoco.MjModel, data: mujoco.MjData, duration_s: floa
       model.jnt_range[:6, 1] - 0.05,
     )
     # Gravity feedforward so the PD controller holds the paddle dead-level
-    kp = EFFECTIVE_INERTIAS * (4.0 * 2.0 * math.pi) ** 2
-    data.ctrl[:6] = q_des + data.qfrc_bias[:6] / kp
+    data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
     mujoco.mj_step(model, data)
 
     # Detect paddle-ball contact

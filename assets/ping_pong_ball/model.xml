@@ -8,14 +8,14 @@
       </default>
       <default class="collision">
         <!-- ITTF 40+ ABS ping-pong ball: 40 mm diameter, 2.7 g mass.
-             solref = (-stiffness, -damping) = the mjlab nominal (e = 0.55 in MuJoCo Warp;
-             CPU MuJoCo gives ~0.62 for the same values). Used as-is by the standalone
+             solref = (-stiffness, -damping) = the mjlab nominal (e = 0.63 in MuJoCo Warp
+             and in CPU MuJoCo with the same arm gains and dt). Used as-is by the standalone
              CPU scripts; in the mjlab env it is overwritten (BALL_COLLISION, randomized
              per episode). Keep in sync with BALL_CONTACT_STIFFNESS and
              RESTITUTION_CALIBRATION in rebot_b601_dm_constants.py. -->
         <geom group="3" contype="1" conaffinity="1" condim="4"
               priority="1" friction="0.45 0.002 0.0002"
-              solref="-30000 -59.3" solimp="0.95 0.99 0.0005"
+              solref="-30000 -13.4" solimp="0.95 0.99 0.0005"
               rgba="0.20 0.75 0.35 0.45"/>
       </default>
     </default>

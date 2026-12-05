@@ -1,4 +1,4 @@
-"""Record the D435 mono (Y8) + depth (Z16) streams to a .bag file.
+"""Record the D435 mono (Y8) + depth (Z16) streams to a .db3 file.
 
 The camera settings (848x480, 90 fps, emitter OFF, manual exposure...) come from the
 ``camera`` section of the config, so the recording looks exactly like what the
@@ -7,8 +7,8 @@ perception sees on the robot.
 Usage (keep the ball OUT of view for the first ~1 s: those frames become the
 background model in scripts/test_ball_detection.py):
 
-  uv run python scripts/record_realsense.py --out recordings/drop_01.bag --seconds 10
-  uv run python scripts/record_realsense.py --out recordings/drop_01.bag --exposure-us 2000
+  uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --seconds 10
+  uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --exposure-us 2000
 
 Press q (in the preview window) or Ctrl+C to stop early.
 """
@@ -28,7 +28,7 @@ from rebot_pingpong_real.perception.camera import RealSenseCamera
 
 def main() -> None:
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  ap.add_argument("--out", required=True, type=Path, help="Output .bag path")
+  ap.add_argument("--out", required=True, type=Path, help="Output .db3 path")
   ap.add_argument("--seconds", type=float, default=10.0)
   ap.add_argument("--config", type=Path, default=None)
   ap.add_argument("--exposure-us", type=float, default=None, help="Override exposure")
@@ -85,7 +85,7 @@ def main() -> None:
   if numbers:
     span = numbers[-1] - numbers[0] + 1
     print(f"[record] preview read {n} frames; frame numbers span {span}. "
-          "(Preview may skip frames; the .bag has all frames the camera delivered.)")
+          "(Preview may skip frames; the .db3 has all frames the camera delivered.)")
   print(f"[record] saved {args.out}")
 
 

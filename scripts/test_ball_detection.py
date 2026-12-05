@@ -1,7 +1,7 @@
 """Check that the mono sensor + depth detect a MOVING ping-pong ball (real camera data).
 
 Runs the real perception pipeline (M1 -> M4, the same code as on the robot) on a
-.bag recorded with scripts/record_realsense.py, and saves:
+.db3 recorded with scripts/record_realsense.py, and saves:
 
   <out>.mp4         every frame with the detection drawn on it (see the legend in
                     src/rebot_pingpong_real/perception/visualize.py)
@@ -12,7 +12,7 @@ The first --bg-frames frames of the recording must NOT contain the ball: they be
 the background model (as at robot start-up).
 
 Usage:
-  uv run python scripts/test_ball_detection.py --bag recordings/drop_01.bag \
+  uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3 \
       --extrinsics configs/extrinsics.yaml
   # without extrinsics: detection and camera-frame 3D only (the parabola fit
   # needs the world frame to know where "down" is)

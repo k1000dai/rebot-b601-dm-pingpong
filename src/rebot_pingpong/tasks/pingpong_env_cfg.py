@@ -129,7 +129,8 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       mode="reset",
       params={"scale_range": (0.6, 1.4), "nominal_density": AIR_DENSITY},
     ),
-    # Ball <-> paddle coefficient of restitution e ~ U(0.4, 0.7) per episode.
+    # Ball <-> paddle coefficient of restitution e ~ U(0.54, 0.72) per episode
+    # (measured on the real paddle: bounce-height ratio 0.4 -> e = sqrt(0.4) ~= 0.63).
     # e is converted to contact damping with a table measured at SIM_TIMESTEP by
     # scripts/verify_assets.py, so it stays correct if dt changes (re-measure!).
     "ball_restitution": EventTermCfg(

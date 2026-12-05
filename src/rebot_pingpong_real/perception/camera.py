@@ -1,6 +1,6 @@
 """Intel RealSense D435: left mono imager (Y8) + depth (Z16) at 848x480, 90 fps.
 
-The same class reads a live camera or plays back a ``.bag`` recording, so the
+The same class reads a live camera or plays back a ``.db3`` recording, so the
 perception code under test is exactly the code that runs on the robot.
 
 Why the left imager and depth need no alignment: the D435 computes depth in the
@@ -24,7 +24,7 @@ class RealSenseCamera:
 
     with RealSenseCamera(cfg) as cam:                 # live
       frame = cam.read()
-    with RealSenseCamera(cfg, bag_path="x.bag") as cam:  # playback
+    with RealSenseCamera(cfg, bag_path="x.db3") as cam:  # playback
       while (frame := cam.read()) is not None: ...
   """
 

@@ -14,7 +14,7 @@
 | mjlab の学習タスク | 完了 | `Mjlab-PingPong-Bounce-Rebot-B601-DM`（カメラ遅延・空気抵抗の再現込み） |
 | 実機用コード（知覚・方策・モータ） | 実装済み・実機では未確認 | [src/rebot_pingpong_real/](../src/rebot_pingpong_real/)、[scripts/](../scripts/) |
 | 学習済みチェックポイント | まだない | この PC に `logs/` フォルダがない |
-| 実機の計測（遅延・関節応答・反発係数） | まだ | シミュレーションの値は多くが暫定値 |
+| 実機の計測（遅延・関節応答・反発係数） | 反発係数のみ完了 | 反発係数は e ≈ 0.63（DR 0.54〜0.72）。遅延・関節応答はまだ暫定値 |
 
 注意点です。
 
@@ -110,8 +110,8 @@ sudo chmod 666 /dev/ttyACM0   # 毎回が面倒なら udev ルールか dialout 
 uv run python scripts/check_joints.py
 
 # ② 録画 → 解析（最初は外部パラメータなしでよい）
-uv run python scripts/record_realsense.py --out recordings/drop_01.bag --seconds 10
-uv run python scripts/test_ball_detection.py --bag recordings/drop_01.bag
+uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --seconds 10
+uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3
 
 # ③ ChArUco ボードの作成 → 撮影 → 確認
 uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a4
@@ -119,7 +119,7 @@ uv run python scripts/calibrate_extrinsics.py capture --out configs/extrinsics.y
 uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml
 
 # ② を外部パラメータ付きで再解析
-uv run python scripts/test_ball_detection.py --bag recordings/drop_01.bag \
+uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3 \
     --extrinsics configs/extrinsics.yaml
 
 # ④ アームなしで通し運転
@@ -136,22 +136,22 @@ uv run python scripts/run_real.py \
 |---|---|---|---|
 | 1 | B-1 遅延 | フェーズ5のログを `analyze_run_log.py` で解析 | `pingpong_env_cfg.py` の `latency_range`（今は 10〜30ms の暫定値） |
 | 2 | C-1 関節の追従の速さ | 各関節に約 0.1rad のステップ目標を送り、実機とシミュレーションの応答を重ねる | `rebot_b601_dm_constants.py` のゲイン・慣性・摩擦 |
-| 3 | A-1 反発係数 | HOME 姿勢のラケットに 0.1〜0.6m から各10回落とし、240fps のスロー動画で跳ね返りの高さを測る | `rebot_b601_dm_constants.py` の `RESTITUTION_RANGE`（0.4〜0.7 に入っていれば変更不要） |
+| 3 | A-1 反発係数 | HOME 姿勢のラケットに 0.1〜0.6m から各10回落とし、240fps のスロー動画で跳ね返りの高さを測る | `rebot_b601_dm_constants.py` の `RESTITUTION_RANGE`（**済**：高さの比 0.4 → e ≈ 0.63、DR 0.54〜0.72 に設定） |
 | 4 | B-2・B-3 フレーム間隔・フレーム落ち | B-1 と同じログ | `max_trigger_delay_substeps`、`frame_drop_prob`（今は 1%） |
 | 4 | B-4 位置・速度のノイズ | 落下・投げ上げを数十本録画し、`*_frames.csv` の残差を見る | `ball_state_camera` の観測ノイズ |
 | 4 | A-3 ラケットの質量 | ブレードを量る | MJCF の `paddle_blade_collision` の `mass`（今は 0.125kg の仮の値） |
 | 4 | D-1 推論時間 | `benchmark_policy.py` | [configs/real_robot.yaml](../configs/real_robot.yaml) の `policy.device` |
 
 - [ ] A-3 ラケットを量る（すぐできる）
-- [ ] A-1 反発係数を測る
+- [x] A-1 反発係数を測る（高さの比 0.4 → e ≈ 0.63）
 - [ ] B-4 落下・投げ上げを数十本録画して解析する
 - [ ] D-1 実機用PCで推論時間を測る
 - [ ] C-1 ステップ応答の実験をする（**専用のスクリプトはまだありません**。作り方を相談して決める）
 
 ```bash
 # B-4：録画を何本も撮って解析
-uv run python scripts/record_realsense.py --out recordings/toss_01.bag --seconds 10
-uv run python scripts/test_ball_detection.py --bag recordings/toss_01.bag \
+uv run python scripts/record_realsense.py --out recordings/toss_01.db3 --seconds 10
+uv run python scripts/test_ball_detection.py --bag recordings/toss_01.db3 \
     --extrinsics configs/extrinsics.yaml
 
 # D-1：推論時間（CPU と GPU を比べる）

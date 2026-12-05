@@ -11,14 +11,21 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from rebot_pingpong.robots.rebot_b601_dm_constants import ARM_ACTUATORS
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ROBOT_XML = PROJECT_ROOT / "assets" / "rebot_b601_dm_paddle" / "rebot_b601_dm_paddle.xml"
 BALL_XML = PROJECT_ROOT / "assets" / "ping_pong_ball" / "model.xml"
 
 HOME_Q = np.array([0.0, -1.2, -1.8, 0.6, 0.0, 0.0], dtype=np.float64)
-EFFECTIVE_INERTIAS = np.array([0.14148, 0.65426, 0.31247, 0.06536, 0.03205, 0.01077])
-EFFORT_LIMITS = np.array([28.0, 28.0, 28.0, 10.0, 10.0, 10.0])
-ARMATURES = np.array([0.032, 0.032, 0.032, 0.0018, 0.0018, 0.0018])
+# Same PD gains, torque limits and armature as the mjlab training env (ARM_ACTUATORS),
+# so the arm gives way to the ball exactly like in training.
+JOINT_NAMES = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
+_ACT = {a.target_names_expr[0]: a for a in ARM_ACTUATORS}
+KP = np.array([_ACT[j].stiffness for j in JOINT_NAMES])
+KV = np.array([_ACT[j].damping for j in JOINT_NAMES])
+EFFORT_LIMITS = np.array([_ACT[j].effort_limit for j in JOINT_NAMES])
+ARMATURES = np.array([_ACT[j].armature for j in JOINT_NAMES])
 
 
 def build_render_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
@@ -71,12 +78,10 @@ def build_render_scene() -> tuple[mujoco.MjModel, mujoco.MjData]:
 
   # Robot + paddle
   robot_spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
-  nat_freq = 6.0 * 2.0 * math.pi
-  for idx, jname in enumerate(["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]):
+  for idx, jname in enumerate(JOINT_NAMES):
     jnt = robot_spec.joint(jname)
     jnt.armature = float(ARMATURES[idx])
-    kp = float(EFFECTIVE_INERTIAS[idx] * nat_freq**2)
-    kv = float(2.0 * 1.0 * EFFECTIVE_INERTIAS[idx] * nat_freq)
+    kp, kv = float(KP[idx]), float(KV[idx])
     act = robot_spec.add_actuator(
       name=f"{jname}_pos",
       target=jname,
@@ -125,7 +130,6 @@ def render_video(
   data.qpos[ball_qpos_adr + 3 : ball_qpos_adr + 7] = [1, 0, 0, 0]
   mujoco.mj_forward(model, data)
 
-  kp = EFFECTIVE_INERTIAS * (6.0 * 2.0 * math.pi) ** 2
   jacp = np.zeros((3, model.nv))
   jacr = np.zeros((3, model.nv))
 
@@ -205,7 +209,7 @@ def render_video(
           model.jnt_range[:6, 0] + 0.05,
           model.jnt_range[:6, 1] - 0.05,
         )
-        data.ctrl[:6] = q_des + data.qfrc_bias[:6] / kp
+        data.ctrl[:6] = q_des + data.qfrc_bias[:6] / KP
         mujoco.mj_step(model, data)
 
         # Count bounces

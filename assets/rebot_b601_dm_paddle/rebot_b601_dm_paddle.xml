@@ -270,7 +270,7 @@
                       <geom name="paddle_blade_collision" class="collision" type="box"
                             pos="0.1955 0 0" size="0.0595 0.055 0.005" mass="0.125"
                             condim="4" priority="1" friction="0.70 0.005 0.0005"
-                            solref="-30000 -59.3" solimp="0.95 0.99 0.0005"
+                            solref="-30000 -13.4" solimp="0.95 0.99 0.0005"
                             rgba="0.90 0.80 0.15 0.50"/>
                       <geom name="paddle_handle_collision" class="collision" type="capsule"
                             fromto="0.025 0 0 0.120 0 0" size="0.014" mass="0.050"

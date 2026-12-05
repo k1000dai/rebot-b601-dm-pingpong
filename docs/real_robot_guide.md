@@ -173,18 +173,18 @@ uv run python scripts/check_joints.py
 ### 5.1 録画する
 
 ```bash
-uv run python scripts/record_realsense.py --out recordings/drop_01.bag --seconds 10
+uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --seconds 10
 ```
 
 - **最初の約1秒は、ボールを視野に入れない**でください。この部分を「背景」として使います（アームは HOME 姿勢で止めておく）
 - そのあと、ボールを落とす・投げ上げる・ラケットの上で弾ませるなど、本番に近い動きを撮ります
 - カメラの設定（848×480・90fps・IR プロジェクタ OFF・露光 1ms）は [configs/real_robot.yaml](../configs/real_robot.yaml) の `camera` の値です。録画のときだけ変えるなら `--exposure-us 2000`、`--gain 64`、`--emitter`（プロジェクタ ON）が使えます
-- `.bag` は 1秒で約 100MB になります。`recordings/` は git に入れないようにしてあります
+- `.db3` は 1秒で約 100MB になります。`recordings/` は git に入れないようにしてあります
 
 ### 5.2 解析して、結果を重ねた動画を作る
 
 ```bash
-uv run python scripts/test_ball_detection.py --bag recordings/drop_01.bag \
+uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3 \
     --extrinsics configs/extrinsics.yaml
 ```
 
@@ -289,7 +289,7 @@ uv run python scripts/run_real.py \
 | `frame_log.npz` | プロセス1の1フレーム1行：撮影・受信・知覚終了・指令の時刻、ボールの状態、関節角度、行動、目標角度、処理時間 |
 | `motor_log.npz` | モータ側のループごと：関節の角度・角速度・トルク、目標、フィードバックの古さ。指令ごとの「モータへ送った時刻」 |
 | `config.json`、`training_spec.txt` | 使った設定 |
-| `camera.bag` | `--record` を付けたときだけ。あとで `test_ball_detection.py` にかけられる |
+| `camera.db3` | `--record` を付けたときだけ。あとで `test_ball_detection.py` にかけられる |
 
 ---
 

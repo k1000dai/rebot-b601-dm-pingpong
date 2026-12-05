@@ -32,7 +32,7 @@ def main() -> None:
   ap.add_argument("--extrinsics", required=True, type=Path, help="Output of calibrate_extrinsics.py capture")
   ap.add_argument("--config", type=Path, default=None, help="Default: configs/real_robot.yaml")
   ap.add_argument("--no-robot", action="store_true", help="Use the fake motor backend (no arm)")
-  ap.add_argument("--record", action="store_true", help="Also record the camera to camera.bag in the log dir")
+  ap.add_argument("--record", action="store_true", help="Also record the camera to camera.db3 in the log dir")
   ap.add_argument("--show", action="store_true",
                   help="Show the perception overlay (every 3rd frame; adds CPU load)")
   ap.add_argument("--log-dir", type=Path, default=None)
