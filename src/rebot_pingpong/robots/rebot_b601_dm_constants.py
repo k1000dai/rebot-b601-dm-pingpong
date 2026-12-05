@@ -192,6 +192,8 @@ BALL_CONTACT_STIFFNESS: float = 30000.0
 # HOME by its PD control, with no air.  Re-measure whenever MuJoCo Warp changes:
 # its contact solver can change this mapping. CPU MuJoCo scripts see higher e.
 RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
+  (0.0, 0.729),
+  (2.5, 0.708),
   (5.0, 0.688),
   (10.0, 0.649),
   (15.0, 0.620),
