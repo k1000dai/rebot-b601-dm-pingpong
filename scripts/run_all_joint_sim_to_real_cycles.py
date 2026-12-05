@@ -35,6 +35,8 @@ def main() -> None:
   parser.add_argument("--ramp", type=float, default=0.5)
   parser.add_argument("--fit-epochs", type=int, default=3000)
   parser.add_argument("--train-iterations", type=int, default=100)
+  parser.add_argument("--final-train-iterations", type=int, default=0,
+                      help="Optional PPO iterations using all fitted joint corrections together.")
   parser.add_argument("--num-envs", type=int, default=256)
   parser.add_argument("--config", type=Path, default=None)
   parser.add_argument("--run-dir", type=Path, default=None)
@@ -105,6 +107,19 @@ def main() -> None:
   }
   combined_path = run_dir / "all_joint_actuator_corrections.json"
   write_json(combined_path, combined)
+  if args.final_train_iterations > 0:
+    state.update({"phase": "all_joint_corrected_simulation_training"})
+    write_json(status_path, state)
+    command = [
+      "train", "Mjlab-PingPong-Bounce-Rebot-B601-DM",
+      "--env.scene.num-envs", str(args.num_envs),
+      "--env.actions.joint-pos.actuator-correction-json", str(combined_path),
+      "--agent.max-iterations", str(args.final_train_iterations),
+      "--agent.save-interval", str(args.final_train_iterations),
+      "--agent.experiment-name", "corrected_all_joints",
+    ]
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, check=True)
   state.update({
     "state": "complete", "phase": "complete",
     "combined_correction": str(combined_path),

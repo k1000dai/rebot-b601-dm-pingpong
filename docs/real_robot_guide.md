@@ -136,7 +136,8 @@ joint1〜5 を直列に同定する場合は、以下を使います。USBモー
 
 ~~~bash
 uv run python scripts/run_all_joint_sim_to_real_cycles.py --joints 1 2 3 4 5 \
-  --rounds 2 --train-iterations 100 --i-understand-this-moves-the-arm
+  --rounds 2 --train-iterations 100 --final-train-iterations 100 \
+  --i-understand-this-moves-the-arm
 ~~~
 
 ---
