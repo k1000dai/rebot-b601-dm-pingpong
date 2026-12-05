@@ -147,6 +147,87 @@ def _soft_disable(bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float) -> No
     bus.disable()
 
 
+def _vibration_target(
+  t: float, joint: int, amplitude: float, frequency_hz: float,
+  duration_s: float, ramp_s: float,
+) -> np.ndarray:
+  """A sine around HOME with cosine ramps at both ends (zero position/velocity)."""
+  edge = min(t / ramp_s, (duration_s - t) / ramp_s, 1.0) if ramp_s > 0 else 1.0
+  envelope = 0.5 - 0.5 * np.cos(np.pi * max(0.0, edge))
+  target = HOME.copy()
+  target[joint] += amplitude * envelope * np.sin(2.0 * np.pi * frequency_hz * t)
+  return target
+
+
+def vibrate(args: argparse.Namespace) -> Path:
+  """Small, band-limited hardware tracking test; returns to the initial pose."""
+  if not args.i_understand_this_moves_the_arm:
+    raise SystemExit("Refusing to enable motors: add --i-understand-this-moves-the-arm")
+  if not (0.0 < abs(args.amplitude) <= 0.05):
+    raise SystemExit("--amplitude must be in (0, 0.05] rad for this small-vibration test")
+  if not (0.0 < args.frequency_hz <= 3.0):
+    raise SystemExit("--frequency-hz must be in (0, 3.0] Hz")
+  if args.duration <= 2.0 * args.ramp:
+    raise SystemExit("--duration must exceed 2 * --ramp")
+  cfg = load_config(args.config)
+  if cfg.motors.backend != "motorbridge":
+    raise SystemExit("This is a hardware command; set motors.backend: motorbridge in the config")
+  kp, kd = _gains(cfg)
+  joint = args.joint - 1
+  if not (LOWER[joint] + 0.10 <= HOME[joint] - abs(args.amplitude)
+          and HOME[joint] + abs(args.amplitude) <= UPPER[joint] - 0.10):
+    raise SystemExit("Vibration target violates the 0.10 rad joint-limit safety margin")
+
+  bus = MotorbridgeBus(cfg.motors, kp, kd)
+  records: list[tuple] = []
+  q_initial: np.ndarray | None = None
+  enabled = False
+  try:
+    bus.open()
+    fb = bus.wait_feedback(1.0)
+    q_initial = fb.q.copy()
+    if np.any(q_initial < LOWER - 0.20) or np.any(q_initial > UPPER + 0.20):
+      raise RuntimeError(f"encoder pose is outside model limits: {np.round(q_initial, 3)}; run check_joints.py")
+    print("Motors will move slowly to HOME, vibrate joint %d, then return to the initial pose." % args.joint)
+    bus.enable()
+    enabled = True
+    _ramp(bus, q_initial, HOME, cfg.motors.homing_speed_rad_s, args.hz, [])
+    start = time.monotonic()
+    while True:
+      elapsed = time.monotonic() - start
+      target = _vibration_target(
+        min(elapsed, args.duration), joint, args.amplitude, args.frequency_hz,
+        args.duration, args.ramp,
+      )
+      bus.send(target)
+      state = bus.read()
+      if state is None:
+        raise RuntimeError("lost motor feedback during the vibration test")
+      records.append((elapsed, state.q.copy(), state.dq.copy(), state.tau.copy(), target.copy()))
+      if elapsed >= args.duration:
+        break
+      time.sleep(1.0 / args.hz)
+    path = _path("real_vibration", args.out)
+    a = list(zip(*records))
+    _save(
+      path, t=np.asarray(a[0]), q=np.asarray(a[1]), dq=np.asarray(a[2]), tau=np.asarray(a[3]),
+      target=np.asarray(a[4]), joint=joint, amplitude=args.amplitude,
+      frequency_hz=args.frequency_hz, duration_s=args.duration, ramp_s=args.ramp,
+      q_initial=q_initial,
+    )
+    return path
+  finally:
+    try:
+      if enabled and q_initial is not None:
+        current = bus.read()
+        if current is not None:
+          _ramp(bus, current.q, q_initial, cfg.motors.homing_speed_rad_s, args.hz, [])
+    finally:
+      if enabled and q_initial is not None:
+        _soft_disable(bus, cfg.motors, q_initial, args.hz)
+      bus.close()
+
+
 def real(args: argparse.Namespace) -> Path:
   if not args.i_understand_this_moves_the_arm:
     raise SystemExit("Refusing to enable motors: add --i-understand-this-moves-the-arm")
@@ -252,6 +333,16 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--hz", type=float, default=250.0)
     q.add_argument("--out", type=Path, default=None)
   sub.choices["real"].add_argument("--i-understand-this-moves-the-arm", action="store_true")
+  q = sub.add_parser("vibrate", help="small band-limited hardware tracking test")
+  q.add_argument("--config", type=Path, default=None)
+  q.add_argument("--joint", type=int, choices=range(1, 7), default=6)
+  q.add_argument("--amplitude", type=float, default=0.03)
+  q.add_argument("--frequency-hz", type=float, default=2.0)
+  q.add_argument("--duration", type=float, default=4.0)
+  q.add_argument("--ramp", type=float, default=0.5)
+  q.add_argument("--hz", type=float, default=250.0)
+  q.add_argument("--out", type=Path, default=None)
+  q.add_argument("--i-understand-this-moves-the-arm", action="store_true")
   q = sub.add_parser("compare")
   q.add_argument("real_log", type=Path)
   q.add_argument("--config", type=Path, default=None)
@@ -266,5 +357,7 @@ if __name__ == "__main__":
     simulate(args)
   elif args.command == "real":
     real(args)
+  elif args.command == "vibrate":
+    vibrate(args)
   else:
     compare(args)
