@@ -244,6 +244,16 @@ class MotorCfg:
   max_target_step_rad: float = 0.5
   """Safety clamp on the change of the target between two commands."""
   joint_limit_margin_rad: float = 0.05
+  max_target_from_home_rad: list[float] | None = None
+  """Per joint: targets are kept within HOME +- this [rad] (on top of the joint
+  limits). Bounds a runaway policy output (e.g. after a false ball detection) to a
+  region near HOME. None = joint limits only. Must cover what the policy needs: a
+  policy trained with a target clip (params/env.yaml) is unaffected if this is
+  wider than that clip."""
+  max_target_speed_rad_s: list[float] | None = None
+  """Per joint: cap on how fast the policy target may move [rad/s] (applied per
+  command using the time since the previous command). None = only
+  max_target_step_rad."""
   """Targets are kept this far inside the MJCF joint limits."""
   startup_limit_tolerance_rad: float = 0.2
   """At start, a joint this far outside its limit means the zero/direction is wrong."""
@@ -258,6 +268,10 @@ class MotorCfg:
   so the arm releases gradually from the rest pose rather than dropping at once."""
   disable_on_exit: bool = True
   log_max_s: float = 600.0
+  log_flush_s: float = 5.0
+  """Write motor_log.npz / frame_log.npz every this many seconds during the run
+  (in a background thread), so a crash, kill or power cut still leaves the log up to
+  the last few seconds. 0 = only at the end."""
 
 
 @dataclass

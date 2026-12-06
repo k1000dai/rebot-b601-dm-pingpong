@@ -23,6 +23,7 @@ process and should start in well under a second.
 from __future__ import annotations
 
 import os
+import threading
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,18 +90,39 @@ class _Log:
     self.target[k], self.age[k], self.status[k] = target, age, int(status)
     self.k += 1
 
-  def save(self, path: str) -> None:
+  def _snapshot(self) -> dict[str, np.ndarray]:
     k = self.k
-    d = np.array(self.dispatch, dtype=np.float64).reshape(-1, 5)
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-      path,
-      t=self.t[:k], q=self.q[:k], dq=self.dq[:k], tau=self.tau[:k],
-      target=self.target[:k], feedback_age=self.age[:k], status=self.status[:k],
+    return dict(
+      t=self.t[:k].copy(), q=self.q[:k].copy(), dq=self.dq[:k].copy(),
+      tau=self.tau[:k].copy(), target=self.target[:k].copy(),
+      feedback_age=self.age[:k].copy(), status=self.status[:k].copy(),
       # One row per command that reached the motors:
       # command number, frame number, t_capture, t_written (proc 1), t_dispatched.
-      dispatch=d,
+      dispatch=np.array(self.dispatch, dtype=np.float64).reshape(-1, 5),
     )
+
+  @staticmethod
+  def _write(path: str, data: dict[str, np.ndarray]) -> None:
+    # Write to a temporary file and rename, so a kill during the write never leaves
+    # a broken log (the previous flush stays readable).
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = f"{path}.tmp.npz"
+    np.savez_compressed(tmp, **data)
+    os.replace(tmp, path)
+
+  def save(self, path: str) -> None:
+    self._write(path, self._snapshot())
+
+  def flush_async(self, path: str) -> threading.Thread | None:
+    """Save a copy of the log so far in a background thread (non-blocking for the
+    motor loop: only the copy is done here). Skipped while a previous one runs."""
+    busy = getattr(self, "_flush_thread", None)
+    if busy is not None and busy.is_alive():
+      return None
+    th = threading.Thread(target=self._write, args=(path, self._snapshot()), daemon=True)
+    th.start()
+    self._flush_thread = th
+    return th
 
 
 class MotorProcess:
@@ -111,6 +133,14 @@ class MotorProcess:
     self.home = np.asarray(args.home, float)
     self.lo = np.asarray(args.lower, float) + self.cfg.joint_limit_margin_rad
     self.hi = np.asarray(args.upper, float) - self.cfg.joint_limit_margin_rad
+    if self.cfg.max_target_from_home_rad is not None:
+      r = np.asarray(self.cfg.max_target_from_home_rad, float)
+      self.lo = np.maximum(self.lo, self.home - r)
+      self.hi = np.minimum(self.hi, self.home + r)
+    self.max_speed = (
+      None if self.cfg.max_target_speed_rad_s is None
+      else np.asarray(self.cfg.max_target_speed_rad_s, float)
+    )
     self.rest = np.asarray(self.cfg.rest_pose, float) if self.cfg.rest_pose else self.home
     self.period = 1.0 / self.cfg.loop_hz
     self.shm = SharedRobotState(args.shm_name)
@@ -159,10 +189,14 @@ class MotorProcess:
       return True
     return not self._parent_alive()
 
-  def _safe(self, target: np.ndarray) -> np.ndarray:
-    """Joint limits and a cap on how far one command may move the target."""
+  def _safe(self, target: np.ndarray, dt: float) -> np.ndarray:
+    """Joint limits / HOME range and caps on how far one command may move the target.
+    ``dt``: time since the previous command [s] (for max_target_speed_rad_s)."""
     t = np.clip(target, self.lo, self.hi)
-    step = np.clip(t - self.target, -self.cfg.max_target_step_rad, self.cfg.max_target_step_rad)
+    cap = np.full(6, self.cfg.max_target_step_rad)
+    if self.max_speed is not None:
+      cap = np.minimum(cap, self.max_speed * max(dt, 1.0 / self.cfg.loop_hz))
+    step = np.clip(t - self.target, -cap, cap)
     if np.any(np.abs(step - (t - self.target)) > 1e-9):
       self.n_step_clamped += 1
     return self.target + step
@@ -201,7 +235,11 @@ class MotorProcess:
       self.cmd_event.clear()
 
   def _run_trajectory(self, goal: np.ndarray, stop_on_shutdown: bool) -> bool:
-    traj = _MinJerk(self.q, goal, self.cfg.homing_speed_rad_s, now())
+    # Start from the target being held, not the measured angle: under gravity / load
+    # the measured angle sags below the target, and restarting from it suddenly
+    # drops the holding torque (seen at shutdown: shoulder fell 9 deg in 0.4 s).
+    # At startup the held target is the measured start pose, so this is the same.
+    traj = _MinJerk(self.target, goal, self.cfg.homing_speed_rad_s, now())
     while True:
       t = now()
       self.target, done = traj(t)
@@ -259,6 +297,9 @@ class MotorProcess:
       if self.bus is not None:
         self.bus.close()
       if self.a.log_path:
+        busy = getattr(self.log, "_flush_thread", None)
+        if busy is not None:
+          busy.join()
         self.log.save(self.a.log_path)
         print(f"[motor] log saved: {self.a.log_path}", flush=True)
       self.shm.close()
@@ -298,6 +339,7 @@ class MotorProcess:
     cfg = self.cfg
     last_number = 0
     last_cmd_t = now()
+    last_flush_t = last_cmd_t
     while True:
       t = now()
       if self._should_stop():
@@ -306,11 +348,12 @@ class MotorProcess:
       cmd = self.shm.read_command()
       if cmd is not None and cmd[0] != last_number:
         number, t_written, t_capture, frame_number, target = cmd
+        dt_cmd = t - last_cmd_t
         last_number, last_cmd_t = number, t
         if self.status == MotorStatus.READY:
           self._set_status(MotorStatus.RUNNING)
         if self.status == MotorStatus.RUNNING:
-          self.target = self._safe(target)
+          self.target = self._safe(target, dt_cmd)
           dispatched = (number, frame_number, t_capture, t_written)
       if self.status == MotorStatus.RUNNING and t - last_cmd_t > cfg.watchdog_timeout_s:
         self.target = np.clip(self.q, self.lo, self.hi)
@@ -323,6 +366,9 @@ class MotorProcess:
         t_sent = now()
         self.shm.set_dispatched(dispatched[0], t_sent)
         self.log.dispatch.append((*dispatched, t_sent))
+      if self.a.log_path and cfg.log_flush_s > 0 and t - last_flush_t > cfg.log_flush_s:
+        self.log.flush_async(self.a.log_path)
+        last_flush_t = t
       self._sleep_until_next(t)
 
   def _hold_until_shutdown(self) -> None:

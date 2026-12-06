@@ -110,10 +110,19 @@ motors:
   feedback_timeout_s: 0.05
   max_target_step_rad: 0.5   # 1回の指令で目標が動ける上限（安全装置）
   joint_limit_margin_rad: 0.05
+  # 目標角を HOME ± この範囲 [rad] に制限する（関節ごと）。誤検出などで方策が暴走しても
+  # 腕が HOME 付近から出ないようにする。null = 関節の可動限界だけ。
+  # 手首だけのトントン（Bounce-Wrist）は joint1〜3 が HOME 固定、手首は学習時に ±0.8 で
+  # 切っているので、この値では動きは変わらない。腕全体を使う方策は肩・肘に大きな目標を
+  # 出すので、この制限で動きが変わる（その方策を試すときは値を見直すこと）。
+  max_target_from_home_rad: [0.35, 0.5, 0.5, 0.9, 0.9, 0.9]
+  # 目標角の速さの上限 [rad/s]（関節ごと）。null = max_target_step_rad だけ
+  max_target_speed_rad_s: null
   startup_limit_tolerance_rad: 0.2
   homing_speed_rad_s: 0.3
-  rest_pose: null            # 終了時に戻る姿勢。null = HOME。脱力しても安全な姿勢にすること
+  rest_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # 終了時に戻る姿勢（折りたたみ）。null = HOME（脱力で腕が倒れる）
   soft_disable_duration_s: 2.0       # MIT時はこの時間をかけて保持ゲインを下げてから脱力する
   soft_disable_min_gain_scale: 0.05  # 脱力直前の kp / kd の割合。0 にすると最後に急に脱力する
   disable_on_exit: true
   log_max_s: 600.0
+  log_flush_s: 5.0           # この秒数ごとに記録を書き出す（強制終了・電源断でも直前まで残る）

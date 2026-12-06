@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import multiprocessing as mp
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -75,8 +77,30 @@ class _FrameLog:
     for k, v in kw.items():
       self.rows.setdefault(k, []).append(v)
 
+  def _snapshot(self) -> dict[str, np.ndarray]:
+    return {k: np.asarray(v[:]) for k, v in self.rows.items()}
+
+  @staticmethod
+  def _write(path: Path, data: dict[str, np.ndarray]) -> None:
+    tmp = f"{path}.tmp.npz"
+    np.savez_compressed(tmp, **data)
+    os.replace(tmp, path)
+
   def save(self, path: Path) -> None:
-    np.savez_compressed(path, **{k: np.asarray(v) for k, v in self.rows.items()})
+    th = getattr(self, "_flush_thread", None)
+    if th is not None:
+      th.join()
+    self._write(path, self._snapshot())
+
+  def flush_async(self, path: Path) -> None:
+    """Save the rows so far in a background thread (see motors.log_flush_s)."""
+    th = getattr(self, "_flush_thread", None)
+    if (th is not None and th.is_alive()) or not self.rows:
+      return
+    n = min(len(v) for v in self.rows.values())  # rows of one frame are added together
+    data = {k: np.asarray(v[:n]) for k, v in self.rows.items()}
+    self._flush_thread = threading.Thread(target=self._write, args=(path, data), daemon=True)
+    self._flush_thread.start()
 
 
 class RealRobotRunner:
@@ -185,6 +209,7 @@ class RealRobotRunner:
     (self.log_dir / "config.json").write_text(json.dumps(to_dict(cfg), indent=2, default=str))
     (self.log_dir / "training_spec.txt").write_text(self.policy.spec.summary())
     flog = _FrameLog()
+    last_flush = now()
     cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.db3" if self.record_bag else None)
     renderer = None
     try:
@@ -297,6 +322,11 @@ class RealRobotRunner:
           t_detect_ms=res.timings_ms["detect"], t_localize_ms=res.timings_ms["localize"],
           t_estimate_ms=res.timings_ms["estimate"], t_inference_ms=t_inf_ms,
         )
+
+        flush_s = cfg.motors.log_flush_s
+        if flush_s > 0 and t_cmd - last_flush > flush_s:
+          flog.flush_async(self.log_dir / "frame_log.npz")
+          last_flush = t_cmd
 
         if renderer is not None and n_frames % 3 == 0:
           import cv2
