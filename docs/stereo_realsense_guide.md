@@ -8,11 +8,17 @@
 uv run python -c 'from rebot_pingpong_real.perception.stereo import list_realsense_devices; print(list_realsense_devices())'
 ```
 
-両方のカメラとChArUcoボードを固定し、ボードが2台に見える状態で校正します。モータは使いません。
+各カメラを別々のChArUcoでロボット基準座標へ校正する場合は、シリアルを明示して外部パラメータを2つ作ります。モータは使いません。
 
 ```bash
+uv run python scripts/calibrate_extrinsics.py capture --serial 825312073024 \
+  --out configs/extrinsics_left.yaml
+uv run python scripts/calibrate_extrinsics.py capture --serial 138422075876 \
+  --out configs/extrinsics_right.yaml
 uv run python scripts/calibrate_stereo_realsense.py \
   --left-serial 825312073024 --right-serial 138422075876 \
+  --left-extrinsics configs/extrinsics_left.yaml \
+  --right-extrinsics configs/extrinsics_right.yaml \
   --out configs/stereo_realsense.yaml
 ```
 

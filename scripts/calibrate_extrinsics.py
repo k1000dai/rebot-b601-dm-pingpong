@@ -46,6 +46,8 @@ WIN = "calibrate_extrinsics"
 
 def _camera_cfg(args, width: int, height: int, fps: int):
   cfg = copy.deepcopy(load_config(args.config).camera)
+  if getattr(args, "serial", None):
+    cfg.serial = args.serial
   cfg.width, cfg.height, cfg.fps = width, height, fps
   cfg.emitter_enabled = False
   cfg.auto_exposure = not args.manual_exposure
@@ -293,6 +295,7 @@ def main() -> None:
 
   c = sub.add_parser("capture", help="Estimate T_world_cam")
   c.add_argument("--charuco", type=Path, default=DEFAULT_CHARUCO)
+  c.add_argument("--serial", help="RealSense serial; required when multiple cameras are connected")
   c.add_argument("--out", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
   c.add_argument("--width", type=int, default=1280)
   c.add_argument("--height", type=int, default=720)
@@ -306,6 +309,7 @@ def main() -> None:
 
   k = sub.add_parser("check", help="Overlay the calibration on the live image")
   k.add_argument("--extrinsics", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
+  k.add_argument("--serial", help="RealSense serial; required when multiple cameras are connected")
   k.add_argument("--charuco", type=Path, default=DEFAULT_CHARUCO)
   k.add_argument("--home", type=float, nargs=6, default=None, help="Joint angles of the drawn paddle [rad]")
   k.add_argument("--manual-exposure", action="store_true")

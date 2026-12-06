@@ -16,14 +16,29 @@ import numpy as np
 
 from rebot_pingpong_real.calibration.charuco import CharucoBoardDetector, average_transforms, load_charuco_config
 from rebot_pingpong_real.calibration.extrinsics import invert_transform
+from rebot_pingpong_real.calibration.extrinsics import Extrinsics
 from rebot_pingpong_real.config import PROJECT_ROOT, load_config
 from rebot_pingpong_real.perception.stereo import SoftSyncedRealSensePair, StereoCalibration, list_realsense_devices
+from rebot_pingpong_real.perception.types import Intrinsics
+
+
+def _intrinsics_from_extrinsics(extr: Extrinsics) -> Intrinsics:
+  meta = extr.meta
+  item = meta.get("intrinsics", {})
+  resolution = meta.get("resolution", [])
+  if not all(key in item for key in ("fx", "fy", "ppx", "ppy")) or len(resolution) != 2:
+    raise ValueError("Extrinsics lacks resolution/intrinsics metadata; recalibrate with the current script")
+  return Intrinsics(int(resolution[0]), int(resolution[1]), **{k: float(item[k]) for k in ("fx", "fy", "ppx", "ppy")})
 
 
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--left-serial", default="825312073024")
   parser.add_argument("--right-serial", default="138422075876")
+  parser.add_argument("--left-extrinsics", type=Path,
+                      help="Independent T_world_left produced by calibrate_extrinsics.py")
+  parser.add_argument("--right-extrinsics", type=Path,
+                      help="Independent T_world_right produced by calibrate_extrinsics.py")
   parser.add_argument("--charuco", type=Path, default=PROJECT_ROOT / "configs" / "charuco.yaml")
   parser.add_argument("--config", type=Path, default=None)
   parser.add_argument("--out", type=Path, default=PROJECT_ROOT / "configs" / "stereo_realsense.yaml")
@@ -31,6 +46,20 @@ def main() -> None:
   parser.add_argument("--max-skew-ms", type=float, default=4.0)
   parser.add_argument("--no-window", action="store_true")
   args = parser.parse_args()
+  if bool(args.left_extrinsics) != bool(args.right_extrinsics):
+    raise SystemExit("Provide both --left-extrinsics and --right-extrinsics, or neither")
+  if args.left_extrinsics:
+    left, right = Extrinsics.load(args.left_extrinsics), Extrinsics.load(args.right_extrinsics)
+    # p_right = inv(T_world_right) @ T_world_left @ p_left.
+    T = invert_transform(right.T_world_cam) @ left.T_world_cam
+    calibration = StereoCalibration(
+      args.left_serial, args.right_serial, _intrinsics_from_extrinsics(left), _intrinsics_from_extrinsics(right), T,
+      {"created": datetime.now().isoformat(timespec="seconds"), "method": "independent_world_extrinsics",
+       "left_extrinsics": str(args.left_extrinsics), "right_extrinsics": str(args.right_extrinsics)},
+    )
+    calibration.save(args.out)
+    print(f"saved: {args.out}\nbaseline: {np.linalg.norm(T[:3, 3]):.4f} m")
+    return
   print("[stereo] devices:", list_realsense_devices())
   cfg = load_config(args.config).camera
   left_cfg, right_cfg = copy.deepcopy(cfg), copy.deepcopy(cfg)
