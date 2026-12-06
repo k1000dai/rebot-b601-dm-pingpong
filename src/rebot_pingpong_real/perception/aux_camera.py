@@ -39,6 +39,10 @@ class AuxCamera:
   ):
     cam_cfg = copy.deepcopy(cfg.camera)
     cam_cfg.serial = serial
+    # Setting the visual preset on the D435i (firmware 5.12) intermittently fails
+    # with "Device or resource busy" (2026-12-06); its calibration was taken without
+    # the preset too (calibrate_extrinsics.py), so leave it at the device default.
+    cam_cfg.visual_preset = None
     self.cfg = cfg
     self.cam = RealSenseCamera(cam_cfg, record_path=record_path)
     self.extr = extrinsics
