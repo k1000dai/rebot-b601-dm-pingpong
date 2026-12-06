@@ -136,6 +136,9 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
           "cable_bias_per_s": float(item.get("cable_bias_per_s", 0.0)),
           "cable_coulomb_per_s": float(item.get("cable_coulomb_per_s", 0.0)),
           "cable_viscous_per_s": float(item.get("cable_viscous_per_s", 0.0)),
+          "payload_phase_joint_ids": tuple(int(j) - 1 for j in item.get("payload_phase_joint_ids", [])),
+          "payload_sin_per_s": float(item.get("payload_sin_per_s", 0.0)),
+          "payload_cos_per_s": float(item.get("payload_cos_per_s", 0.0)),
         })
       print(f"[action] loaded {len(self._corrections)} sim-to-real actuator correction(s): {path}", flush=True)
 
@@ -200,6 +203,15 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
           - float(c["cable_coulomb_per_s"]) * torch.tanh(dq / 0.02)
           - float(c["cable_viscous_per_s"]) * dq
         )
+        phase_ids = c["payload_phase_joint_ids"]
+        if phase_ids:
+          if any(joint_id not in target_ids for joint_id in phase_ids):
+            raise ValueError("Payload phase joint is not part of this action term")
+          phase = sum(target[:, target_ids.index(joint_id)] for joint_id in phase_ids)
+          pose_load = pose_load + (
+            float(c["payload_sin_per_s"]) * torch.sin(phase)
+            + float(c["payload_cos_per_s"]) * torch.cos(phase)
+          )
         decay = torch.exp(torch.full_like(q, -self._physics_dt / float(c["tau_s"])))
         dq_next = decay * dq + (1.0 - decay) * (float(c["gain_per_s"]) * drive + pose_load)
         q_next = q + self._physics_dt * dq_next
