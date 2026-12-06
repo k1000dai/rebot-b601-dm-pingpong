@@ -110,6 +110,8 @@ class TrainingSpec:
   default_joint_pos: np.ndarray
   action_scale: np.ndarray
   action_clip: Any
+  max_target_speed: np.ndarray | None
+  """Per joint target speed cap used in training [rad/s] (inf = none), or None."""
   clip_actions: float | None
   stiffness: np.ndarray
   damping: np.ndarray
@@ -158,6 +160,10 @@ class TrainingSpec:
       default_joint_pos=default_q,
       action_scale=scale,
       action_clip=act.get("clip"),
+      max_target_speed=(
+        _resolve_per_joint(act["max_target_speed_rad_s"], default=np.inf)
+        if act.get("max_target_speed_rad_s") else None
+      ),
       clip_actions=agent.get("clip_actions"),
       stiffness=kp,
       damping=kd,
@@ -202,6 +208,7 @@ class TrainingSpec:
       f"  policy rate     : {1.0 / self.policy_dt:.1f} Hz\n"
       f"  HOME pose       : {np.round(self.default_joint_pos, 3).tolist()}\n"
       f"  action scale    : {self.action_scale.tolist()}\n"
+      f"  target speed cap: {'none' if self.max_target_speed is None else self.max_target_speed.tolist()}\n"
       f"  sim PD kp       : {np.round(self.stiffness, 2).tolist()}\n"
       f"  sim PD kd       : {np.round(self.damping, 3).tolist()}\n"
       f"  gravity comp.   : {'ON' if self.gravity_compensation else 'OFF'}"

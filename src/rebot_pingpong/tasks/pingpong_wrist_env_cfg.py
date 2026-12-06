@@ -85,3 +85,41 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   rb["z_range"] = (-0.05, 0.15)
   rb["vel_z_range"] = (-1.0, 0.5)
   return cfg
+
+
+# Slow wrist: limits that hold in training and on the real robot alike.
+WRIST_SLOW_ACTION_SCALE: float = 0.25
+"""Raw action -> target offset [rad] for joint4-6 (wrist DR task: 0.5)."""
+WRIST_SLOW_TARGET_HALF_RANGE_RAD: float = 0.5
+"""Wrist targets within HOME +- this [rad] (wrist DR task: 0.8)."""
+WRIST_SLOW_MAX_TARGET_SPEED_RAD_S: float = 8.0
+"""Cap on the wrist target speed [rad/s] (0.089 rad per 90 Hz step)."""
+
+
+def rebot_b601_dm_pingpong_wrist_slow_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Wrist DR task with limits that keep the real wrist slow.
+
+  The wrist DR policy (DR3, model_8997) uses its target as a torque command: in
+  training-config rollouts the target jumps by the full clip range (1.6 rad) in one
+  step (target speed p99.9 93..144 rad/s) while the joints move at only 2..5 rad/s
+  (p99.9; max 9.6). On the real arm, with a third of the ball states valid, the wrist
+  reached ~13 rad/s (2026-12-06 13:43). Changes, all applied identically on the robot
+  (the real runner reads them from params/env.yaml):
+
+  - action scale 0.5 -> 0.25 and target range HOME +-0.8 -> +-0.5 rad;
+  - target speed <= 8 rad/s (CameraTriggeredJointPositionActionCfg.max_target_speed_rad_s,
+    applied with the time since the last applied command, like the motor process).
+  Fine-tune from the wrist DR policy.
+  """
+  cfg = rebot_b601_dm_pingpong_wrist_dr_env_cfg(play=play)
+  act = cfg.actions["joint_pos"]
+  act.scale = {
+    name: (WRIST_SLOW_ACTION_SCALE if name in WRIST_JOINTS else 0.0) for name in act.scale
+  }
+  home = cfg.scene.entities["robot"].init_state.joint_pos
+  act.clip = {
+    name: (home[name] - WRIST_SLOW_TARGET_HALF_RANGE_RAD, home[name] + WRIST_SLOW_TARGET_HALF_RANGE_RAD)
+    for name in WRIST_JOINTS
+  }
+  act.max_target_speed_rad_s = {name: WRIST_SLOW_MAX_TARGET_SPEED_RAD_S for name in WRIST_JOINTS}
+  return cfg

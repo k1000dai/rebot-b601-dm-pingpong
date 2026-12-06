@@ -131,7 +131,9 @@ motors:
   # 切っているので、この値では動きは変わらない。腕全体を使う方策は肩・肘に大きな目標を
   # 出すので、この制限で動きが変わる（その方策を試すときは値を見直すこと）。
   max_target_from_home_rad: [0.35, 0.5, 0.5, 0.9, 0.9, 0.9]
-  # 目標角の速さの上限 [rad/s]（関節ごと）。null = max_target_step_rad だけ
+  # モータへ送る目標角の速さの上限 [rad/s]（関節ごと）。毎ループ、方策の目標へこの速さ以下で近づける。
+  # 学習時に上限を入れたモデル（Bounce-Wrist-Slow など）は params/env.yaml の値と小さい方を使う。
+  # null = 学習時の値だけ（それもなければ上限なし）
   max_target_speed_rad_s: null
   startup_limit_tolerance_rad: 0.2
   homing_speed_rad_s: 0.3

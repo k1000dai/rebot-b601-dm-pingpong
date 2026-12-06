@@ -135,6 +135,15 @@ class RealRobotRunner:
     print(f"[runner] HOME paddle center {np.round(home_center, 3).tolist()} m: policy starts "
           f"within {cfg.control.start_max_xy_m * 100:.0f} cm, stops at {cfg.control.stop_xy_m * 100:.0f} cm")
     self.kp, self.kd = resolve_gains(cfg, self.policy)
+    # Target speed cap: the smaller of the training limit (params/env.yaml) and the
+    # config, applied by the motor process with the time since the previous command
+    # (as in training). A policy trained with the cap relies on it.
+    spec_cap = self.policy.spec.max_target_speed
+    if spec_cap is not None:
+      cfg_cap = cfg.motors.max_target_speed_rad_s
+      cap = spec_cap if cfg_cap is None else np.minimum(spec_cap, np.asarray(cfg_cap, float))
+      cfg.motors.max_target_speed_rad_s = [float(c) if np.isfinite(c) else 1e3 for c in cap]
+      print(f"[runner] target speed cap [rad/s]: {cfg.motors.max_target_speed_rad_s}")
     self.shm: SharedRobotState | None = None
     self.proc: mp.Process | None = None
 

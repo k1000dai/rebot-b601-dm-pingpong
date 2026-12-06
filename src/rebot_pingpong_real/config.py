@@ -274,9 +274,10 @@ class MotorCfg:
   policy trained with a target clip (params/env.yaml) is unaffected if this is
   wider than that clip."""
   max_target_speed_rad_s: list[float] | None = None
-  """Per joint: cap on how fast the policy target may move [rad/s] (applied per
-  command using the time since the previous command). None = only
-  max_target_step_rad."""
+  """Per joint: cap on how fast the target sent to the motors may move [rad/s]. Every
+  loop the sent target ramps toward the policy target at most this fast (as in
+  training: CameraTriggeredJointPositionActionCfg.max_target_speed_rad_s). The runner
+  uses the smaller of this and the checkpoint's training limit. None = no ramp."""
   """Targets are kept this far inside the MJCF joint limits."""
   startup_limit_tolerance_rad: float = 0.2
   """At start, a joint this far outside its limit means the zero/direction is wrong."""

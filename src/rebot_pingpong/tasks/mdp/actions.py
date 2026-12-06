@@ -51,6 +51,17 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   paddle (it merges with the paddle in the mono image and depth), during which the
   policy does not run and the motors hold the last target."""
 
+  max_target_speed_rad_s: dict[str, float] | None = None
+  """Per joint (regex keys): cap on how fast the target sent to the motors may move
+  [rad/s]. Every physics substep the motor target moves toward the policy target by
+  at most ``speed x physics_dt`` (a ramp), so no command, however large and however
+  long after the previous one (dropped frames), moves it faster. The real motor
+  process applies the same ramp every loop (motors.max_target_speed_rad_s; it takes
+  the smaller of the two), so a policy trained with it sees no sim-to-real
+  difference from the limit (2026-12-06: the unlimited wrist policy moved its target
+  by the full 1.6 rad clip range in one step, and the real wrist reached ~13 rad/s).
+  Joints without an entry are not limited."""
+
   post_hit_radius: float = 0.08
   """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
 
@@ -120,6 +131,14 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._paddle_site_id = (
       self._entity.find_sites(cfg.paddle_site)[0][0] if cfg.post_hit_drop_steps is not None else 0
     )
+    self._ramp = self._processed_actions.clone()
+    self._max_speed = None
+    if cfg.max_target_speed_rad_s is not None:
+      from mjlab.utils.lab_api.string import resolve_matching_names_values
+
+      self._max_speed = torch.full((n, len(self._target_names)), float("inf"), device=dev)
+      idx, _, val = resolve_matching_names_values(cfg.max_target_speed_rad_s, self._target_names)
+      self._max_speed[:, idx] = torch.tensor(val, device=dev)
     self._substep = 0
     self._physics_dt = float(env.physics_dt)
     self._corrections: list[dict[str, float | int]] = []
@@ -214,6 +233,10 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     # Called once per physics substep: switch to the new target after the delay.
     use_new = (self._substep >= self._delay).unsqueeze(-1)
     target = torch.where(use_new, self._processed_actions, self._prev_target)
+    if self._max_speed is not None:
+      cap = self._max_speed * self._physics_dt
+      self._ramp = self._ramp + torch.clamp(target - self._ramp, min=-cap, max=cap)
+      target = self._ramp
     if self._corrections:
       target = target.clone()
       for c in self._corrections:
@@ -264,6 +287,7 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._processed_actions[env_ids] = default[env_ids]
     self._prev_target[env_ids] = default[env_ids]
     self._delay[env_ids] = 0
+    self._ramp[env_ids] = default[env_ids]
     self._post_hit_left[env_ids] = 0
     self._last_ball_vz[env_ids] = 0.0
     if self.cfg.frame_drop_rate_range is not None:
