@@ -89,13 +89,20 @@ def cmd_board(args) -> None:
 
 def cmd_capture(args) -> None:
   spec, placement = load_charuco_config(args.charuco)
-  T_world_board = placement.transform()
+  if args.world_board_matrix is None:
+    T_world_board = placement.transform()
+    placement_meta = vars(placement)
+  else:
+    T_world_board = np.asarray(args.world_board_matrix, dtype=float).reshape(4, 4)
+    if not np.allclose(T_world_board[3], [0, 0, 0, 1]):
+      raise ValueError("--world-board-matrix must be a rigid 4x4 homogeneous transform")
+    placement_meta = {"mode": "matrix_override", "T_world_board": T_world_board.tolist()}
   detector = CharucoBoardDetector(spec)
   cam = RealSenseCamera(_camera_cfg(args, args.width, args.height, args.fps))
   cam.start()
   K = cam.intrinsics.camera_matrix()
   print(f"[capture] {args.width}x{args.height}  intrinsics {cam.intrinsics}")
-  print(f"[capture] board {spec}\n[capture] placement {placement}")
+  print(f"[capture] board {spec}\n[capture] placement {placement_meta}")
   print("[capture] SPACE: collect frames (keep the camera and board still)   q: quit")
 
   collecting = args.auto
@@ -168,7 +175,7 @@ def cmd_capture(args) -> None:
     "resolution": [args.width, args.height],
     "intrinsics": {"fx": cam.intrinsics.fx, "fy": cam.intrinsics.fy, "ppx": cam.intrinsics.ppx, "ppy": cam.intrinsics.ppy},
     "board": vars(spec),
-    "placement": vars(placement),
+    "placement": placement_meta,
     "frames": len(poses),
     "reprojection_rms_px_median": float(np.median(errs)),
     "pose_scatter": spread,
@@ -310,6 +317,8 @@ def main() -> None:
   c.add_argument("--manual-exposure", action="store_true", help="Keep the config exposure instead of auto exposure")
   c.add_argument("--no-visual-preset", action="store_true",
                  help="Do not set the D4xx visual preset (needed by some USB2 connections)")
+  c.add_argument("--world-board-matrix", type=float, nargs=16, metavar="T",
+                 help="Optional row-major T_world_board override; avoids changing charuco.yaml")
 
   k = sub.add_parser("check", help="Overlay the calibration on the live image")
   k.add_argument("--extrinsics", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
