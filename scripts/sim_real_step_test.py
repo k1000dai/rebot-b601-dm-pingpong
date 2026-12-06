@@ -165,13 +165,13 @@ def _soft_disable(
 
 def _vibration_target(
   t: float, joint: int, amplitude: float, frequency_hz: float,
-  duration_s: float, ramp_s: float, center_offset: float,
+  duration_s: float, ramp_s: float, center: np.ndarray,
 ) -> np.ndarray:
   """A sine around HOME with cosine ramps at both ends (zero position/velocity)."""
   edge = min(t / ramp_s, (duration_s - t) / ramp_s, 1.0) if ramp_s > 0 else 1.0
   envelope = 0.5 - 0.5 * np.cos(np.pi * max(0.0, edge))
-  target = HOME.copy()
-  target[joint] += center_offset + amplitude * envelope * np.sin(2.0 * np.pi * frequency_hz * t)
+  target = center.copy()
+  target[joint] += amplitude * envelope * np.sin(2.0 * np.pi * frequency_hz * t)
   return target
 
 
@@ -193,8 +193,11 @@ def vibrate(args: argparse.Namespace) -> Path:
   if args.gravity_compensation and cfg.motors.mode != "mit":
     raise SystemExit("Gravity compensation needs motors.mode: mit")
   gravity = GravityModel() if args.gravity_compensation else None
-  center = HOME.copy()
-  center[joint] += args.center_offset
+  center = np.asarray(args.center_pose, dtype=float) if args.center_pose is not None else HOME.copy()
+  if args.center_pose is None:
+    center[joint] += args.center_offset
+  if center.shape != (6,) or np.any(center < LOWER + 0.10) or np.any(center > UPPER - 0.10):
+    raise SystemExit("Test center violates the 0.10 rad joint-limit safety margin")
   if not (LOWER[joint] + 0.10 <= center[joint] - abs(args.amplitude)
           and center[joint] + abs(args.amplitude) <= UPPER[joint] - 0.10):
     raise SystemExit("Vibration target violates the 0.10 rad joint-limit safety margin")
@@ -219,7 +222,7 @@ def vibrate(args: argparse.Namespace) -> Path:
       elapsed = time.monotonic() - start
       target = _vibration_target(
         min(elapsed, args.duration), joint, args.amplitude, args.frequency_hz,
-        args.duration, args.ramp, args.center_offset,
+        args.duration, args.ramp, center,
       )
       _send(bus, target, gravity, q_for_gravity)
       state = bus.read()
@@ -236,7 +239,7 @@ def vibrate(args: argparse.Namespace) -> Path:
       path, t=np.asarray(a[0]), q=np.asarray(a[1]), dq=np.asarray(a[2]), tau=np.asarray(a[3]),
       target=np.asarray(a[4]), joint=joint, amplitude=args.amplitude,
       frequency_hz=args.frequency_hz, duration_s=args.duration, ramp_s=args.ramp,
-      center_offset_rad=args.center_offset, q_initial=q_initial,
+      center_offset_rad=float(center[joint] - HOME[joint]), center_pose=center, q_initial=q_initial,
     )
     return path
   finally:
@@ -373,6 +376,8 @@ def parser() -> argparse.ArgumentParser:
   q.add_argument("--ramp", type=float, default=0.5)
   q.add_argument("--center-offset", type=float, default=0.0,
                  help="Offset from HOME for this joint's vibration center [rad].")
+  q.add_argument("--center-pose", type=float, nargs=6, default=None,
+                 help="Full six-joint vibration center [rad]; overrides --center-offset.")
   q.add_argument("--hz", type=float, default=250.0)
   q.add_argument("--out", type=Path, default=None)
   q.add_argument("--no-gravity-compensation", dest="gravity_compensation", action="store_false",

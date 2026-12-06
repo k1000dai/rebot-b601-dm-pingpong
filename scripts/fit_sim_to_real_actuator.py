@@ -29,6 +29,7 @@ class Trace:
   t: torch.Tensor
   q: torch.Tensor
   target: torch.Tensor
+  q_full: torch.Tensor
 
 
 class StictionActuator(torch.nn.Module):
@@ -39,9 +40,10 @@ class StictionActuator(torch.nn.Module):
   drag without claiming to identify the motor's internal torque controller.
   """
 
-  def __init__(self, pose_aware: bool = False) -> None:
+  def __init__(self, pose_aware: bool = False, payload_phase_joint_ids: tuple[int, ...] = ()) -> None:
     super().__init__()
     self.pose_aware = pose_aware
+    self.payload_phase_joint_ids = payload_phase_joint_ids
     self.log_tau = torch.nn.Parameter(torch.tensor(np.log(0.05), dtype=torch.float32))
     self.log_gain = torch.nn.Parameter(torch.tensor(np.log(18.0), dtype=torch.float32))
     self.log_deadband = torch.nn.Parameter(torch.tensor(np.log(0.004), dtype=torch.float32))
@@ -50,10 +52,12 @@ class StictionActuator(torch.nn.Module):
     self.cable_bias = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
     self.cable_coulomb = torch.nn.Parameter(torch.tensor(-5.0, dtype=torch.float32))
     self.cable_viscous = torch.nn.Parameter(torch.tensor(-5.0, dtype=torch.float32))
+    self.payload_sin = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+    self.payload_cos = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
     if not pose_aware:
       for parameter in (
         self.gravity_sin, self.gravity_cos, self.cable_bias,
-        self.cable_coulomb, self.cable_viscous,
+        self.cable_coulomb, self.cable_viscous, self.payload_sin, self.payload_cos,
       ):
         parameter.requires_grad_(False)
 
@@ -67,12 +71,15 @@ class StictionActuator(torch.nn.Module):
       self.cable_bias,
       F.softplus(self.cable_coulomb),
       F.softplus(self.cable_viscous),
+      self.payload_sin,
+      self.payload_cos,
     )
 
   def step(
-    self, q: torch.Tensor, dq: torch.Tensor, target: torch.Tensor, dt: torch.Tensor
+    self, q: torch.Tensor, dq: torch.Tensor, target: torch.Tensor, dt: torch.Tensor,
+    phase: torch.Tensor | None = None,
   ) -> tuple[torch.Tensor, torch.Tensor]:
-    tau, gain, deadband, gravity_sin, gravity_cos, cable_bias, cable_coulomb, cable_viscous = self.physical_parameters()
+    tau, gain, deadband, gravity_sin, gravity_cos, cable_bias, cable_coulomb, cable_viscous, payload_sin, payload_cos = self.physical_parameters()
     error = target - q
     width = 2e-4
     drive = torch.tanh(error / width) * F.softplus((error.abs() - deadband) / width) * width
@@ -83,6 +90,8 @@ class StictionActuator(torch.nn.Module):
         gravity_sin * torch.sin(q) + gravity_cos * torch.cos(q) + cable_bias
         - cable_coulomb * torch.tanh(dq / 0.02) - cable_viscous * dq
       )
+      if phase is not None and self.payload_phase_joint_ids:
+        pose_load = pose_load + payload_sin * torch.sin(phase) + payload_cos * torch.cos(phase)
     dq_next = decay * dq + (1.0 - decay) * (gain * drive + pose_load)
     return q + dt * dq_next, dq_next
 
@@ -92,7 +101,8 @@ class StictionActuator(torch.nn.Module):
     predicted = [q]
     for k in range(1, len(trace.t)):
       dt = (trace.t[k] - trace.t[k - 1]).clamp(1e-4, 0.05)
-      q, dq = self.step(q, dq, trace.target[k], dt)
+      phase = trace.q_full[k, list(self.payload_phase_joint_ids)].sum() if self.payload_phase_joint_ids else None
+      q, dq = self.step(q, dq, trace.target[k], dt, phase)
       predicted.append(q)
     return torch.stack(predicted)
 
@@ -107,18 +117,20 @@ def load_trace(path: Path, requested_joint: int | None) -> tuple[Trace, int]:
   if requested_joint is not None and joint != requested_joint:
     raise ValueError(f"{path}: records joint {joint + 1}, requested joint {requested_joint + 1}")
   t = np.asarray(raw["t"], dtype=np.float32)
-  q = np.asarray(raw["q"], dtype=np.float32)[:, joint]
-  target = np.asarray(raw["target"], dtype=np.float32)[:, joint]
+  q_full = np.asarray(raw["q"], dtype=np.float32)
+  target_full = np.asarray(raw["target"], dtype=np.float32)
+  q = q_full[:, joint]
+  target = target_full[:, joint]
   good = np.isfinite(t) & np.isfinite(q) & np.isfinite(target)
-  t, q, target = t[good], q[good], target[good]
+  t, q, target, q_full = t[good], q[good], target[good], q_full[good]
   if len(t) < 10 or np.any(np.diff(t) <= 0):
     raise ValueError(f"{path}: need at least 10 strictly increasing samples")
-  return Trace(path, torch.from_numpy(t), torch.from_numpy(q), torch.from_numpy(target)), joint
+  return Trace(path, torch.from_numpy(t), torch.from_numpy(q), torch.from_numpy(target), torch.from_numpy(q_full)), joint
 
 
-def transition_tensors(traces: list[Trace]) -> tuple[torch.Tensor, ...]:
+def transition_tensors(traces: list[Trace], payload_phase_joint_ids: tuple[int, ...]) -> tuple[torch.Tensor, ...]:
   """Vectorized one-step samples; use measured velocity to keep fitting fast."""
-  q_all, dq_all, target_all, dt_all, q_next_all = [], [], [], [], []
+  q_all, dq_all, target_all, dt_all, q_next_all, phase_all = [], [], [], [], [], []
   for trace in traces:
     dt = trace.t[1:] - trace.t[:-1]
     # State at k has a backward-difference velocity; predict state k+1.
@@ -127,32 +139,36 @@ def transition_tensors(traces: list[Trace]) -> tuple[torch.Tensor, ...]:
     target_all.append(trace.target[2:])
     dt_all.append(dt[1:].clamp(1e-4, 0.05))
     q_next_all.append(trace.q[2:])
-  return tuple(torch.cat(x) for x in (q_all, dq_all, target_all, dt_all, q_next_all))
+    if payload_phase_joint_ids:
+      phase_all.append(trace.q_full[1:-1, list(payload_phase_joint_ids)].sum(dim=1))
+    else:
+      phase_all.append(torch.zeros_like(trace.q[1:-1]))
+  return tuple(torch.cat(x) for x in (q_all, dq_all, target_all, dt_all, q_next_all, phase_all))
 
 
-def fit(traces: list[Trace], epochs: int, pose_aware: bool) -> StictionActuator:
-  model = StictionActuator(pose_aware=pose_aware)
+def fit(traces: list[Trace], epochs: int, pose_aware: bool, payload_phase_joint_ids: tuple[int, ...]) -> StictionActuator:
+  model = StictionActuator(pose_aware=pose_aware, payload_phase_joint_ids=payload_phase_joint_ids)
   optimizer = torch.optim.Adam(model.parameters(), lr=0.03)
-  q, dq, target, dt, q_next = transition_tensors(traces)
+  q, dq, target, dt, q_next, phase = transition_tensors(traces, payload_phase_joint_ids)
   for epoch in range(epochs):
     optimizer.zero_grad()
-    predicted, _ = model.step(q, dq, target, dt)
+    predicted, _ = model.step(q, dq, target, dt, phase)
     loss = F.smooth_l1_loss(predicted, q_next, beta=0.01)
     if pose_aware:
       # Prefer the simplest load model compatible with the measurements.
       loss = loss + 1e-5 * sum(parameter.square().mean() for parameter in (
         model.gravity_sin, model.gravity_cos, model.cable_bias,
-        model.cable_coulomb, model.cable_viscous,
+        model.cable_coulomb, model.cable_viscous, model.payload_sin, model.payload_cos,
       ))
     loss.backward()
     optimizer.step()
     if epoch % 500 == 0 or epoch == epochs - 1:
-      tau, gain, db, gs, gc, cb, cc, cv = model.physical_parameters()
+      tau, gain, db, gs, gc, cb, cc, cv, ps, pc = model.physical_parameters()
       print(
         f"epoch={epoch:4d} loss={loss.item() * 1e6:8.2f} urad2 "
         f"tau={tau.item():.4f}s gain={gain.item():.3f}/s deadband={db.item():.5f}rad "
         f"load=[sin:{gs.item():.3f}, cos:{gc.item():.3f}, bias:{cb.item():.3f}, "
-        f"coulomb:{cc.item():.3f}, viscous:{cv.item():.3f}]"
+        f"coulomb:{cc.item():.3f}, viscous:{cv.item():.3f}, payload:{ps.item():.3f}/{pc.item():.3f}]"
       )
   return model
 
@@ -164,6 +180,8 @@ def main() -> None:
   ap.add_argument("--epochs", type=int, default=3000)
   ap.add_argument("--pose-aware", action="store_true",
                   help="Fit gravity/payload and cable-resistance terms from multi-pose traces.")
+  ap.add_argument("--payload-phase-joints", type=int, nargs="+", choices=range(1, 7), default=[],
+                  help="Joints whose summed angle determines distal payload gravity (1-based).")
   ap.add_argument("--out-dir", type=Path, default=None)
   args = ap.parse_args()
 
@@ -178,9 +196,12 @@ def main() -> None:
   out = args.out_dir or Path("logs/system_id") / f"joint{joint + 1}_{time.strftime('%Y%m%d_%H%M%S')}"
   out.mkdir(parents=True, exist_ok=True)
 
-  model = fit(traces, args.epochs, args.pose_aware)
+  phase_ids = tuple(joint_id - 1 for joint_id in args.payload_phase_joints)
+  if phase_ids and not args.pose_aware:
+    raise SystemExit("--payload-phase-joints needs --pose-aware")
+  model = fit(traces, args.epochs, args.pose_aware, phase_ids)
   with torch.no_grad():
-    tau, gain, deadband, gs, gc, cb, cc, cv = model.physical_parameters()
+    tau, gain, deadband, gs, gc, cb, cc, cv, ps, pc = model.physical_parameters()
     summaries = []
     all_sq_error, all_n = 0.0, 0
     for trace in traces:
@@ -206,6 +227,9 @@ def main() -> None:
       "cable_bias_per_s": float(cb),
       "cable_coulomb_per_s": float(cc),
       "cable_viscous_per_s": float(cv),
+      "payload_phase_joint_ids": [joint_id + 1 for joint_id in phase_ids],
+      "payload_sin_per_s": float(ps),
+      "payload_cos_per_s": float(pc),
       "aggregate_rmse_rad": total_rmse,
       "aggregate_rmse_deg": float(np.degrees(total_rmse)),
       "traces": summaries,

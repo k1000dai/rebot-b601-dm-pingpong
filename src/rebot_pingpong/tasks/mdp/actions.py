@@ -44,6 +44,19 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   """Probability that the frame after a dropped frame is dropped too (Markov chain;
   mean burst length 1 / (1 - stay)). Only with ``frame_drop_rate_range``."""
 
+  post_hit_drop_steps: tuple[int, int] | None = None
+  """If set, after each hit (ball moving down -> up within ``post_hit_radius`` of the
+  paddle) the next n policy steps are dropped, n drawn per hit from this range
+  (inclusive). Models the real camera losing the ball while it touches / leaves the
+  paddle (it merges with the paddle in the mono image and depth), during which the
+  policy does not run and the motors hold the last target."""
+
+  post_hit_radius: float = 0.08
+  """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
+
+  paddle_site: str = "paddle_center"
+  ball_name: str = "ball"
+
   gravity_compensation: bool = False
   """Whether the robot model compensates its own weight through the joint motors
   (``GRAVITY_COMPENSATION`` in rebot_b601_dm_constants). The compensation itself is
@@ -102,6 +115,11 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._delay = torch.zeros(n, dtype=torch.long, device=dev)
     self._drop_rate = torch.zeros(n, device=dev)
     self._dropped_last = torch.zeros(n, dtype=torch.bool, device=dev)
+    self._post_hit_left = torch.zeros(n, dtype=torch.long, device=dev)
+    self._last_ball_vz = torch.zeros(n, device=dev)
+    self._paddle_site_id = (
+      self._entity.find_sites(cfg.paddle_site)[0][0] if cfg.post_hit_drop_steps is not None else 0
+    )
     self._substep = 0
     self._physics_dt = float(env.physics_dt)
     self._corrections: list[dict[str, float | int]] = []
@@ -136,6 +154,9 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
           "cable_bias_per_s": float(item.get("cable_bias_per_s", 0.0)),
           "cable_coulomb_per_s": float(item.get("cable_coulomb_per_s", 0.0)),
           "cable_viscous_per_s": float(item.get("cable_viscous_per_s", 0.0)),
+          "payload_phase_joint_ids": tuple(int(j) - 1 for j in item.get("payload_phase_joint_ids", [])),
+          "payload_sin_per_s": float(item.get("payload_sin_per_s", 0.0)),
+          "payload_cos_per_s": float(item.get("payload_cos_per_s", 0.0)),
         })
       print(f"[action] loaded {len(self._corrections)} sim-to-real actuator correction(s): {path}", flush=True)
 
@@ -166,6 +187,19 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       self._dropped_last = dropped
     elif self.cfg.frame_drop_prob > 0.0:
       dropped = torch.rand(n, device=dev) < self.cfg.frame_drop_prob
+    if self.cfg.post_hit_drop_steps is not None:
+      ball = self._env.scene[self.cfg.ball_name]
+      vz = ball.data.root_link_lin_vel_w[:, 2]
+      paddle = self._entity.data.site_pos_w[:, self._paddle_site_id]
+      near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
+      hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
+      lo, hi = self.cfg.post_hit_drop_steps
+      n_new = torch.randint(lo, hi + 1, (n,), device=dev)
+      self._post_hit_left = torch.where(hit, n_new, self._post_hit_left)
+      blind = self._post_hit_left > 0
+      self._post_hit_left = torch.clamp(self._post_hit_left - 1, min=0)
+      self._last_ball_vz = vz.clone()
+      dropped = blind if dropped is None else (dropped | blind)
     if dropped is not None:
       self._raw_actions[dropped] = applied_raw[dropped]
       self._processed_actions[dropped] = applied_target[dropped]
@@ -200,6 +234,15 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
           - float(c["cable_coulomb_per_s"]) * torch.tanh(dq / 0.02)
           - float(c["cable_viscous_per_s"]) * dq
         )
+        phase_ids = c["payload_phase_joint_ids"]
+        if phase_ids:
+          if any(joint_id not in target_ids for joint_id in phase_ids):
+            raise ValueError("Payload phase joint is not part of this action term")
+          phase = sum(target[:, target_ids.index(joint_id)] for joint_id in phase_ids)
+          pose_load = pose_load + (
+            float(c["payload_sin_per_s"]) * torch.sin(phase)
+            + float(c["payload_cos_per_s"]) * torch.cos(phase)
+          )
         decay = torch.exp(torch.full_like(q, -self._physics_dt / float(c["tau_s"])))
         dq_next = decay * dq + (1.0 - decay) * (float(c["gain_per_s"]) * drive + pose_load)
         q_next = q + self._physics_dt * dq_next
@@ -220,6 +263,8 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._processed_actions[env_ids] = default[env_ids]
     self._prev_target[env_ids] = default[env_ids]
     self._delay[env_ids] = 0
+    self._post_hit_left[env_ids] = 0
+    self._last_ball_vz[env_ids] = 0.0
     if self.cfg.frame_drop_rate_range is not None:
       lo, hi = self.cfg.frame_drop_rate_range
       k = self._drop_rate[env_ids].shape[0]
