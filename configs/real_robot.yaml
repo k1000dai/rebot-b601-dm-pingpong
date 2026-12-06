@@ -44,6 +44,9 @@ localizer:                   # M2：3D化（§4）
   depth_size_max_sigma: 3.0
   depth_size_abs_tol_m: 0.02
   allow_size_only: true
+  # ロボット座標でこの箱の外の観測は捨てる（人や遠くの物の誤検出対策）。null = 制限なし
+  # 例：[[0.15, -0.35, 0.45], [0.80, 0.35, 1.40]]（HOME のラケット中心 (0.47, 0, 0.57) の周り）
+  workspace_box_m: null
 
 estimator:                   # M4：放物線フィットとヒット検出（§5）
   gravity: 9.80
@@ -74,13 +77,21 @@ control:
   # 距離・高さは「HOME 姿勢のラケット中心」から測る
   # 開始：下の条件をすべて満たした時だけ方策を始める（sim の出だしに近い状況）
   start_max_xy_m: 0.10             # ボールの水平距離（sim の出現範囲は各軸 ±6 cm）
-  start_height_range_m: [0.05, 0.60]  # ボールの高さ（sim は 19〜29 cm 上）
+  start_height_range_m: [0.12, 0.60]  # ボールの高さ（sim は 19〜29 cm 上）。低すぎる＝見つけるのが遅れた
+  start_min_valid_frames: 3        # 同じ軌道でこのフレーム数続けて有効なら開始（一瞬の誤検出では始めない）
   start_require_falling: true      # ボールが落下中であること（手に持っている・投げ上げ中は×）
   start_max_speed_xy_m_s: 0.5      # ボールの水平速度（sim は各軸 0.16 m/s 以下）
   start_max_joint_err_rad: 0.10    # 全関節が HOME からこの範囲内（sim は ±0.05 rad）
   start_max_joint_speed_rad_s: 0.2 # 腕がほぼ止まっていること
   # 停止：方策の実行中にボールがこれ以上離れたら、方策を止めて HOME へ戻す（sim は 45 cm で終了）
   stop_xy_m: 0.30
+  # 停止：ラケットより 5 cm 以上上で、ほぼ止まっている（0.3 m/s 未満）「ボール」が 0.15 秒続いたら止める
+  #（手や誤検出。本物のボールが頂点でこの遅さになるのは約 0.06 秒）
+  stop_static_speed_m_s: 0.3
+  stop_static_s: 0.15
+  # 方策の実行中にボールを一時的に見失ったら、放物線の予測で最大この時間だけ方策を毎フレーム動かす。
+  # 予測がラケット面に達したら（打球）予測をやめ、見えるまで目標を保持する。0 = 従来どおり保持
+  predict_max_s: 0.15
 
 motors:
   backend: motorbridge       # motorbridge（実機）/ fake（アームなしの動作確認）
@@ -123,7 +134,9 @@ motors:
   # 切っているので、この値では動きは変わらない。腕全体を使う方策は肩・肘に大きな目標を
   # 出すので、この制限で動きが変わる（その方策を試すときは値を見直すこと）。
   max_target_from_home_rad: [0.35, 0.5, 0.5, 0.9, 0.9, 0.9]
-  # 目標角の速さの上限 [rad/s]（関節ごと）。null = max_target_step_rad だけ
+  # モータへ送る目標角の速さの上限 [rad/s]（関節ごと）。毎ループ、方策の目標へこの速さ以下で近づける。
+  # 学習時に上限を入れたモデル（Bounce-Wrist-Slow など）は params/env.yaml の値と小さい方を使う。
+  # null = 学習時の値だけ（それもなければ上限なし）
   max_target_speed_rad_s: null
   startup_limit_tolerance_rad: 0.2
   homing_speed_rad_s: 0.3

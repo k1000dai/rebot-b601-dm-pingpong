@@ -37,6 +37,29 @@ class PolicyGate:
     self.cfg = cfg
     self.center = np.asarray(home_paddle_center, float).copy()
     self.home_q = np.asarray(home_q, float).copy()
+    self._n_valid = 0
+    self._segment = None
+    self._static_since: float | None = None
+
+  def observe(self, ball: BallState, t: float) -> None:
+    """Call once per frame (valid or not): tracks consecutive valid frames and how long
+    a valid ball has been (almost) still."""
+    if ball.valid and ball.segment_id == self._segment:
+      self._n_valid += 1
+    elif ball.valid:
+      self._n_valid, self._segment = 1, ball.segment_id
+    else:
+      self._n_valid, self._segment = 0, None
+    still = (
+      ball.valid
+      and float(np.linalg.norm(ball.vel)) < self.cfg.stop_static_speed_m_s
+      and float(ball.pos[2] - self.center[2]) > 0.05
+    )
+    if not still:
+      self._static_since = None
+    elif self._static_since is None:
+      self._static_since = t
+    self._t = t
 
   def xy_dist(self, ball: BallState) -> float:
     """Horizontal distance [m] between the ball and the HOME paddle center."""
@@ -47,6 +70,8 @@ class PolicyGate:
     c = self.cfg
     if not ball.valid:
       return "ball invalid"
+    if self._n_valid < c.start_min_valid_frames:
+      return f"ball valid for {self._n_valid} frames (start >= {c.start_min_valid_frames})"
     d = self.xy_dist(ball)
     if d > c.start_max_xy_m:
       return f"ball {d * 100:.0f} cm from HOME paddle (start <= {c.start_max_xy_m * 100:.0f} cm)"
@@ -76,4 +101,6 @@ class PolicyGate:
     d = self.xy_dist(ball)
     if d >= self.cfg.stop_xy_m:
       return f"ball {d * 100:.0f} cm from HOME paddle (stop >= {self.cfg.stop_xy_m * 100:.0f} cm)"
+    if self._static_since is not None and self._t - self._static_since >= self.cfg.stop_static_s:
+      return f"ball still for {(self._t - self._static_since) * 1000:.0f} ms (not in flight)"
     return None

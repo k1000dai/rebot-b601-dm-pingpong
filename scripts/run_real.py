@@ -36,13 +36,18 @@ def main() -> None:
   ap.add_argument("--show", action="store_true",
                   help="Show the perception overlay (every 3rd frame; adds CPU load)")
   ap.add_argument("--log-dir", type=Path, default=None)
+  ap.add_argument("--aux-serial", default=None,
+                  help="Serial of a second RealSense whose ball observations are added to the estimator")
+  ap.add_argument("--aux-extrinsics", type=Path, default=None,
+                  help="Extrinsics of the second camera (calibrate_extrinsics.py capture --serial ...)")
   args = ap.parse_args()
 
   cfg = load_config(args.config)
   if args.no_robot:
     cfg.motors.backend = "fake"
   log_dir = args.log_dir or PROJECT_ROOT / "logs" / "real" / datetime.now().strftime("%Y%m%d_%H%M%S")
-  runner = RealRobotRunner(cfg, args.checkpoint, args.extrinsics, log_dir, record_bag=args.record, show=args.show)
+  runner = RealRobotRunner(cfg, args.checkpoint, args.extrinsics, log_dir, record_bag=args.record, show=args.show,
+                           aux_serial=args.aux_serial, aux_extrinsics_path=args.aux_extrinsics)
   runner.run()
 
 

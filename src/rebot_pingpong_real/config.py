@@ -120,6 +120,9 @@ class LocalizerCfg:
   allow_size_only: bool = True
   """If the ball has no depth, use the distance from its apparent size (large
   covariance) instead of dropping the observation."""
+  workspace_box_m: list[list[float]] | None = None
+  """[[x_min, y_min, z_min], [x_max, y_max, z_max]] in the robot frame: observations
+  outside are dropped (people / objects far from the paddle). None = no limit."""
 
 
 @dataclass
@@ -175,8 +178,14 @@ class ControlCfg:
   # training data. Distances are from the paddle center at the HOME pose.
   start_max_xy_m: float = 0.10
   """Start: the ball is at most this far horizontally (sim spawn: +-6 cm per axis)."""
-  start_height_range_m: tuple[float, float] = (0.05, 0.60)
-  """Start: the ball is this high above the paddle (sim spawn: 19..29 cm)."""
+  start_height_range_m: tuple[float, float] = (0.12, 0.60)
+  """Start: the ball is this high above the paddle (sim spawn: 19..29 cm). The lower
+  end keeps a late detection (ball first seen just above the paddle, already fast)
+  from starting the policy in an "about to hit" state it never started from."""
+  start_min_valid_frames: int = 3
+  """Start: the ball has been valid for this many consecutive frames of the same
+  segment (a one-off false detection cannot start the policy). With 5 frames a ball
+  dropped from ~22 cm was already below 15 cm when it became eligible (13:34 run)."""
   start_require_falling: bool = True
   """Start: the ball moves down (a ball still in the hand or tossed up does not count)."""
   start_max_speed_xy_m_s: float = 0.5
@@ -188,6 +197,18 @@ class ControlCfg:
   stop_xy_m: float = 0.30
   """Stop: a valid ball this far horizontally stops the policy and returns to HOME
   (sim ends the episode at 45 cm). Must be larger than start_max_xy_m."""
+  stop_static_speed_m_s: float = 0.3
+  stop_static_s: float = 0.15
+  """Stop: a valid ball slower than stop_static_speed_m_s for stop_static_s while it is
+  more than 5 cm above the HOME paddle is not a ball in flight (a hand, a false
+  detection). A real ball is that slow only for ~0.06 s around its apex."""
+  predict_max_s: float = 0.15
+  """While the policy runs and the ball is briefly invalid (missed detection), the
+  policy keeps running every frame on the ball state predicted by the parabola fit,
+  for at most this long. The prediction stops at the paddle: once the predicted
+  ball would be at/below the paddle surface, the policy holds its last target until
+  the ball is seen again (as after a hit in training). 0 = hold on every invalid
+  frame (old behavior)."""
 
 
 @dataclass
@@ -256,9 +277,10 @@ class MotorCfg:
   policy trained with a target clip (params/env.yaml) is unaffected if this is
   wider than that clip."""
   max_target_speed_rad_s: list[float] | None = None
-  """Per joint: cap on how fast the policy target may move [rad/s] (applied per
-  command using the time since the previous command). None = only
-  max_target_step_rad."""
+  """Per joint: cap on how fast the target sent to the motors may move [rad/s]. Every
+  loop the sent target ramps toward the policy target at most this fast (as in
+  training: CameraTriggeredJointPositionActionCfg.max_target_speed_rad_s). The runner
+  uses the smaller of this and the checkpoint's training limit. None = no ramp."""
   """Targets are kept this far inside the MJCF joint limits."""
   startup_limit_tolerance_rad: float = 0.2
   """At start, a joint this far outside its limit means the zero/direction is wrong."""
