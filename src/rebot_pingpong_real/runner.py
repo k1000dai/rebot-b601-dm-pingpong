@@ -19,6 +19,7 @@ HOME paddle center, or when the ball stays invalid for control.stop_after_lost_s
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import multiprocessing as mp
 import os
@@ -268,6 +269,7 @@ class RealRobotRunner:
         ran_policy = False
 
         # Policy gate (safety.py): start only on sim-like inputs, stop on a far ball.
+        self.gate.observe(ball, frame.t_capture)
         gate_msg = ""
         if active:
           stop = self.gate.stop_reason(ball)
@@ -287,8 +289,24 @@ class RealRobotRunner:
               print(f"[runner] waiting to start: {why}")
               last_gate_msg, last_gate_print = why, t_now
 
-        if active and ball.valid:
-          lost_since = None
+        predicted = False
+        if active and not ball.valid:
+          # Missed detection: keep the policy running at the camera rate on the
+          # predicted ball (it was trained at 90 Hz; holding big targets for several
+          # frames made the wrist oscillate on 2026-12-06). Stop predicting at the
+          # paddle surface: a hit there is not in the free-flight fit, so the policy
+          # holds its last target until the ball is seen again (as after a hit in
+          # training).
+          lost_since = lost_since if lost_since is not None else frame.t_capture
+          pr = pipe.estimator.predict(frame.t_capture) if cfg.control.predict_max_s > 0 else None
+          if pr is not None and frame.t_capture - lost_since <= cfg.control.predict_max_s:
+            p_pred, v_pred, _ = pr
+            if p_pred[2] - paddle.pos[2] > 0.02:
+              ball = dataclasses.replace(ball, pos=np.asarray(p_pred), vel=np.asarray(v_pred))
+              predicted = True
+        if active and (ball.valid or predicted):
+          if ball.valid and not predicted:
+            lost_since = None
           obs = self.builder.build(q, dq, paddle, ball, last_action)
           t0 = time.perf_counter()
           action = self.policy(obs)
@@ -315,7 +333,7 @@ class RealRobotRunner:
           t_capture=frame.t_capture, t_received=frame.t_received, t_perception=t_perc,
           t_command=t_cmd, command_number=cmd_no,
           detected=ball.detected, valid=ball.valid, segment=ball.segment_id,
-          hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy,
+          hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy, predicted=predicted,
           gate=gate_msg, ball_home_xy=self.gate.xy_dist(ball),
           ball_pos=ball.pos, ball_vel=ball.vel, q=q, dq=dq, paddle_pos=paddle.pos,
           action=last_action, target=target,
