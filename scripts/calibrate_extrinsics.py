@@ -14,7 +14,7 @@ Steps (details: docs/calibration_guide.md):
 The mono (left imager) stream is used: it is the camera the perception uses, and its
 pixels are the depth pixels. The IR projector stays OFF (its dots would disturb the
 marker detection). The camera frame is the same for every resolution of this
-stream, so the board can be captured at 1280x800 (bigger markers in pixels) and
+stream, so the board can be captured at 1280x720 (bigger markers in pixels) and
 used at 848x480; ``check`` verifies this.
 """
 
@@ -295,7 +295,7 @@ def main() -> None:
   c.add_argument("--charuco", type=Path, default=DEFAULT_CHARUCO)
   c.add_argument("--out", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
   c.add_argument("--width", type=int, default=1280)
-  c.add_argument("--height", type=int, default=800)
+  c.add_argument("--height", type=int, default=720)
   c.add_argument("--fps", type=int, default=30)
   c.add_argument("--frames", type=int, default=30)
   c.add_argument("--min-corners", type=int, default=8)
