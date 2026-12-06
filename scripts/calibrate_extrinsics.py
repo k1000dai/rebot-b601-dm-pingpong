@@ -50,6 +50,8 @@ def _camera_cfg(args, width: int, height: int, fps: int):
     cfg.serial = args.serial
   cfg.width, cfg.height, cfg.fps = width, height, fps
   cfg.emitter_enabled = False
+  if getattr(args, "no_visual_preset", False):
+    cfg.visual_preset = None
   cfg.auto_exposure = not args.manual_exposure
   cfg.drain_to_latest = True
   return cfg
@@ -306,6 +308,8 @@ def main() -> None:
   c.add_argument("--auto", action="store_true", help="Start collecting immediately")
   c.add_argument("--no-window", action="store_true", help="No preview (implies --auto)")
   c.add_argument("--manual-exposure", action="store_true", help="Keep the config exposure instead of auto exposure")
+  c.add_argument("--no-visual-preset", action="store_true",
+                 help="Do not set the D4xx visual preset (needed by some USB2 connections)")
 
   k = sub.add_parser("check", help="Overlay the calibration on the live image")
   k.add_argument("--extrinsics", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
@@ -313,6 +317,7 @@ def main() -> None:
   k.add_argument("--charuco", type=Path, default=DEFAULT_CHARUCO)
   k.add_argument("--home", type=float, nargs=6, default=None, help="Joint angles of the drawn paddle [rad]")
   k.add_argument("--manual-exposure", action="store_true")
+  k.add_argument("--no-visual-preset", action="store_true")
 
   args = ap.parse_args()
   if args.cmd == "capture" and args.no_window:
