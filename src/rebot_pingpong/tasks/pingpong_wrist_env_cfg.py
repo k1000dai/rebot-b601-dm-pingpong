@@ -54,8 +54,13 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   - Frame drops: each episode draws a drop rate in [0, 0.5], drops come in bursts
     (P(drop | drop) = 0.5, mean burst 2 frames). The policy keeps the last target
     and sees the held action, as on the robot.
-  - Ball start: lower and faster (8..35 cm above the paddle, vz -1.5..+0.5 m/s,
-    +-10 cm horizontally), so the first observed state may be "about to hit".
+  - Right after each hit the policy is blind for 2..10 steps (ball lost while it
+    merges with the paddle), on top of the random drops.
+  - Ball start: a bit lower and faster than the base task (15..35 cm above the
+    paddle, vz -1.0..+0.5 m/s, +-8 cm horizontally). Starts as late as on the real
+    run (7 cm above at -1.5 m/s) cut the original wrist policy's episodes from 275
+    to 110 steps; the real runner should instead start the policy only when the
+    ball is high enough (control.start_height_range_m).
   - Ball measurement error and latency larger (bias / fit noise 3 cm, 0.3 m/s,
     latency 10..40 ms).
   Training from scratch with 0..0.7 drops and 5 cm / -2 m/s starts did not learn
@@ -67,6 +72,8 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   if not play:
     act.frame_drop_rate_range = (0.0, 0.5)
     act.frame_drop_burst_stay = 0.5
+    # The camera loses the ball right after each hit (it merges with the paddle).
+    act.post_hit_drop_steps = (2, 10)  # 22..111 ms at 90 Hz
     ball = cfg.observations["actor"].terms["ball_state_camera"].params
     ball.update(
       latency_range=(0.010, 0.040), pos_bias_std=0.03, pos_noise_std=0.03, vel_noise_std=0.3
@@ -74,7 +81,7 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   rb = cfg.events["reset_ball"].params
   x, y, z = rb["base_pos"]
   rb["base_pos"] = (x, y, z - 0.23 + 0.20)
-  rb["xy_range"] = (-0.10, 0.10)
-  rb["z_range"] = (-0.12, 0.15)
-  rb["vel_z_range"] = (-1.5, 0.5)
+  rb["xy_range"] = (-0.08, 0.08)
+  rb["z_range"] = (-0.05, 0.15)
+  rb["vel_z_range"] = (-1.0, 0.5)
   return cfg
