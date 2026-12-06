@@ -279,7 +279,9 @@ class TrainedPolicy:
     target = self.spec.default_joint_pos + action * self.spec.action_scale
     clip = self.spec.action_clip
     if clip is not None:
-      lo = _resolve_per_joint({k: v[0] for k, v in clip.items()})
-      hi = _resolve_per_joint({k: v[1] for k, v in clip.items()})
+      # Joints without a clip entry are not clipped (e.g. the wrist-only task clips
+      # only joint4-6).
+      lo = _resolve_per_joint({k: v[0] for k, v in clip.items()}, default=-np.inf)
+      hi = _resolve_per_joint({k: v[1] for k, v in clip.items()}, default=np.inf)
       target = np.clip(target, lo, hi)
     return target

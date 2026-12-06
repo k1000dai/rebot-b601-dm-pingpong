@@ -42,3 +42,37 @@ def rebot_b601_dm_pingpong_wrist_env_cfg(play: bool = False) -> ManagerBasedRlEn
   # The ignored joint1-3 outputs must not wander (they still enter the observation
   # through ``actions``): action_rate_l2 already penalizes their changes.
   return cfg
+
+
+def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Wrist-only bouncing, robust to what broke the first real run (2026-12-06).
+
+  On the real arm the wrist policy saw a valid ball in only ~1/3 of the frames, so it
+  ran at an irregular ~30 Hz holding its last (large) target; it also first saw the
+  ball only 7 cm above the paddle, already falling at 1.5 m/s. Training changes:
+
+  - Frame drops: each episode draws a drop rate in [0, 0.7], drops come in bursts
+    (P(drop | drop) = 0.6, mean burst 2.5 frames). The policy keeps the last target
+    and sees the held action, as on the robot.
+  - Ball start: lower and faster (5..35 cm above the paddle, vz -2.0..+0.5 m/s,
+    +-10 cm horizontally), so the first observed state may be "about to hit".
+  - Ball measurement error and latency larger (bias / fit noise 3 cm, 0.3 m/s,
+    latency 10..40 ms).
+  Play mode keeps the base play settings (no noise) except the ball start.
+  """
+  cfg = rebot_b601_dm_pingpong_wrist_env_cfg(play=play)
+  act = cfg.actions["joint_pos"]
+  if not play:
+    act.frame_drop_rate_range = (0.0, 0.7)
+    act.frame_drop_burst_stay = 0.6
+    ball = cfg.observations["actor"].terms["ball_state_camera"].params
+    ball.update(
+      latency_range=(0.010, 0.040), pos_bias_std=0.03, pos_noise_std=0.03, vel_noise_std=0.3
+    )
+  rb = cfg.events["reset_ball"].params
+  x, y, z = rb["base_pos"]
+  rb["base_pos"] = (x, y, z - 0.23 + 0.20)
+  rb["xy_range"] = (-0.10, 0.10)
+  rb["z_range"] = (-0.15, 0.15)
+  rb["vel_z_range"] = (-2.0, 0.5)
+  return cfg
