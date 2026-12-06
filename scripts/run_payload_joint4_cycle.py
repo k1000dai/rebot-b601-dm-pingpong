@@ -91,7 +91,7 @@ def main() -> None:
     run([
       sys.executable, str(root / "scripts" / "fit_sim_to_real_actuator.py"),
       *map(str, logs), "--joint", "4", "--epochs", str(args.fit_epochs),
-      "--pose-aware", "--payload-phase-joints", "2", "3", "4", "--out-dir", str(fit_dir),
+      "--pose-aware", "--payload-only", "--payload-phase-joints", "2", "3", "4", "--out-dir", str(fit_dir),
     ])
     base = json.loads(args.base_correction_manifest.read_text())
     fitted = json.loads((fit_dir / "actuator_correction.json").read_text())

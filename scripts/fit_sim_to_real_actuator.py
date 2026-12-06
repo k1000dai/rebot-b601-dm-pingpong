@@ -40,10 +40,14 @@ class StictionActuator(torch.nn.Module):
   drag without claiming to identify the motor's internal torque controller.
   """
 
-  def __init__(self, pose_aware: bool = False, payload_phase_joint_ids: tuple[int, ...] = ()) -> None:
+  def __init__(
+    self, pose_aware: bool = False, payload_phase_joint_ids: tuple[int, ...] = (),
+    include_cable: bool = True,
+  ) -> None:
     super().__init__()
     self.pose_aware = pose_aware
     self.payload_phase_joint_ids = payload_phase_joint_ids
+    self.include_cable = include_cable
     self.log_tau = torch.nn.Parameter(torch.tensor(np.log(0.05), dtype=torch.float32))
     self.log_gain = torch.nn.Parameter(torch.tensor(np.log(18.0), dtype=torch.float32))
     self.log_deadband = torch.nn.Parameter(torch.tensor(np.log(0.004), dtype=torch.float32))
@@ -60,8 +64,13 @@ class StictionActuator(torch.nn.Module):
         self.cable_coulomb, self.cable_viscous, self.payload_sin, self.payload_cos,
       ):
         parameter.requires_grad_(False)
+    elif not include_cable:
+      for parameter in (self.cable_bias, self.cable_coulomb, self.cable_viscous):
+        parameter.requires_grad_(False)
 
   def physical_parameters(self) -> tuple[torch.Tensor, ...]:
+    cable_coulomb = F.softplus(self.cable_coulomb) if self.include_cable else self.cable_coulomb * 0.0
+    cable_viscous = F.softplus(self.cable_viscous) if self.include_cable else self.cable_viscous * 0.0
     return (
       F.softplus(self.log_tau) + 1e-3,
       F.softplus(self.log_gain),
@@ -69,8 +78,8 @@ class StictionActuator(torch.nn.Module):
       self.gravity_sin,
       self.gravity_cos,
       self.cable_bias,
-      F.softplus(self.cable_coulomb),
-      F.softplus(self.cable_viscous),
+      cable_coulomb,
+      cable_viscous,
       self.payload_sin,
       self.payload_cos,
     )
@@ -146,8 +155,13 @@ def transition_tensors(traces: list[Trace], payload_phase_joint_ids: tuple[int, 
   return tuple(torch.cat(x) for x in (q_all, dq_all, target_all, dt_all, q_next_all, phase_all))
 
 
-def fit(traces: list[Trace], epochs: int, pose_aware: bool, payload_phase_joint_ids: tuple[int, ...]) -> StictionActuator:
-  model = StictionActuator(pose_aware=pose_aware, payload_phase_joint_ids=payload_phase_joint_ids)
+def fit(
+  traces: list[Trace], epochs: int, pose_aware: bool, payload_phase_joint_ids: tuple[int, ...],
+  include_cable: bool,
+) -> StictionActuator:
+  model = StictionActuator(
+    pose_aware=pose_aware, payload_phase_joint_ids=payload_phase_joint_ids, include_cable=include_cable,
+  )
   optimizer = torch.optim.Adam(model.parameters(), lr=0.03)
   q, dq, target, dt, q_next, phase = transition_tensors(traces, payload_phase_joint_ids)
   for epoch in range(epochs):
@@ -182,6 +196,8 @@ def main() -> None:
                   help="Fit gravity/payload and cable-resistance terms from multi-pose traces.")
   ap.add_argument("--payload-phase-joints", type=int, nargs="+", choices=range(1, 7), default=[],
                   help="Joints whose summed angle determines distal payload gravity (1-based).")
+  ap.add_argument("--payload-only", action="store_true",
+                  help="Fit payload gravity only; hold all cable-bias/drag terms at zero.")
   ap.add_argument("--out-dir", type=Path, default=None)
   args = ap.parse_args()
 
@@ -199,7 +215,7 @@ def main() -> None:
   phase_ids = tuple(joint_id - 1 for joint_id in args.payload_phase_joints)
   if phase_ids and not args.pose_aware:
     raise SystemExit("--payload-phase-joints needs --pose-aware")
-  model = fit(traces, args.epochs, args.pose_aware, phase_ids)
+  model = fit(traces, args.epochs, args.pose_aware, phase_ids, include_cable=not args.payload_only)
   with torch.no_grad():
     tau, gain, deadband, gs, gc, cb, cc, cv, ps, pc = model.physical_parameters()
     summaries = []
@@ -217,8 +233,10 @@ def main() -> None:
     total_rmse = float(np.sqrt(all_sq_error / all_n))
     report = {
       "joint": joint + 1,
-      "model": "first_order_stiction_actuator_v2" if args.pose_aware else "first_order_stiction_actuator_v1",
+      "model": ("first_order_payload_actuator_v3" if args.payload_only else
+                "first_order_stiction_actuator_v2" if args.pose_aware else "first_order_stiction_actuator_v1"),
       "pose_aware": args.pose_aware,
+      "include_cable": not args.payload_only,
       "tau_s": float(tau),
       "gain_per_s": float(gain),
       "deadband_rad": float(deadband),
