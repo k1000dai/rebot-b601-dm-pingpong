@@ -51,20 +51,22 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   ran at an irregular ~30 Hz holding its last (large) target; it also first saw the
   ball only 7 cm above the paddle, already falling at 1.5 m/s. Training changes:
 
-  - Frame drops: each episode draws a drop rate in [0, 0.7], drops come in bursts
-    (P(drop | drop) = 0.6, mean burst 2.5 frames). The policy keeps the last target
+  - Frame drops: each episode draws a drop rate in [0, 0.5], drops come in bursts
+    (P(drop | drop) = 0.5, mean burst 2 frames). The policy keeps the last target
     and sees the held action, as on the robot.
-  - Ball start: lower and faster (5..35 cm above the paddle, vz -2.0..+0.5 m/s,
+  - Ball start: lower and faster (8..35 cm above the paddle, vz -1.5..+0.5 m/s,
     +-10 cm horizontally), so the first observed state may be "about to hit".
   - Ball measurement error and latency larger (bias / fit noise 3 cm, 0.3 m/s,
     latency 10..40 ms).
+  Training from scratch with 0..0.7 drops and 5 cm / -2 m/s starts did not learn
+  (episode length ~90 steps); fine-tune from the wrist-only policy instead.
   Play mode keeps the base play settings (no noise) except the ball start.
   """
   cfg = rebot_b601_dm_pingpong_wrist_env_cfg(play=play)
   act = cfg.actions["joint_pos"]
   if not play:
-    act.frame_drop_rate_range = (0.0, 0.7)
-    act.frame_drop_burst_stay = 0.6
+    act.frame_drop_rate_range = (0.0, 0.5)
+    act.frame_drop_burst_stay = 0.5
     ball = cfg.observations["actor"].terms["ball_state_camera"].params
     ball.update(
       latency_range=(0.010, 0.040), pos_bias_std=0.03, pos_noise_std=0.03, vel_noise_std=0.3
@@ -73,6 +75,6 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   x, y, z = rb["base_pos"]
   rb["base_pos"] = (x, y, z - 0.23 + 0.20)
   rb["xy_range"] = (-0.10, 0.10)
-  rb["z_range"] = (-0.15, 0.15)
-  rb["vel_z_range"] = (-2.0, 0.5)
+  rb["z_range"] = (-0.12, 0.15)
+  rb["vel_z_range"] = (-1.5, 0.5)
   return cfg
