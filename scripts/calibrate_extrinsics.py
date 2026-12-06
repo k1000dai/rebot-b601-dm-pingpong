@@ -295,7 +295,7 @@ def main() -> None:
   c.add_argument("--charuco", type=Path, default=DEFAULT_CHARUCO)
   c.add_argument("--out", type=Path, default=PROJECT_ROOT / "configs" / "extrinsics.yaml")
   c.add_argument("--width", type=int, default=1280)
-  c.add_argument("--height", type=int, default=800)
+  c.add_argument("--height", type=int, default=720)
   c.add_argument("--fps", type=int, default=30)
   c.add_argument("--frames", type=int, default=30)
   c.add_argument("--min-corners", type=int, default=8)
