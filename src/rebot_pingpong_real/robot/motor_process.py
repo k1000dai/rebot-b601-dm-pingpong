@@ -12,6 +12,12 @@ State machine (SharedRobotState.status):
   any state ─> ERROR  (fault code, stale feedback, exception): hold the last target
                       and wait for the shutdown request
 
+Joint speed brake (every loop, every state): a joint whose measured speed is above
+motors.max_joint_speed_rad_s gets its target replaced by its measured angle, so the
+PD stops pushing and only the damping (kd * (0 - dq)) and the gravity feed-forward
+act on it. It is released as soon as the joint is below the limit again, so it acts
+as a speed clip, not as a stop.
+
 Loop: wake up when process 1 signals a new command (so it reaches the motors right
 away), or every 1/loop_hz to keep the feedback flowing. Each loop:
 read command -> safety checks -> send target -> read feedback -> publish state.
@@ -80,14 +86,16 @@ class _Log:
     self.target = np.zeros((n, 6))
     self.age = np.zeros(n)
     self.status = np.zeros(n, np.int8)
+    self.braked = np.zeros((n, 6), bool)
     self.dispatch: list[tuple[int, int, float, float, float]] = []
 
-  def add(self, t, q, dq, tau, target, age, status) -> None:
+  def add(self, t, q, dq, tau, target, age, status, braked) -> None:
     if self.k >= self.n:
       return
     k = self.k
     self.t[k], self.q[k], self.dq[k], self.tau[k] = t, q, dq, tau
     self.target[k], self.age[k], self.status[k] = target, age, int(status)
+    self.braked[k] = braked
     self.k += 1
 
   def _snapshot(self) -> dict[str, np.ndarray]:
@@ -96,6 +104,9 @@ class _Log:
       t=self.t[:k].copy(), q=self.q[:k].copy(), dq=self.dq[:k].copy(),
       tau=self.tau[:k].copy(), target=self.target[:k].copy(),
       feedback_age=self.age[:k].copy(), status=self.status[:k].copy(),
+      # True where the speed brake replaced that joint's target by its angle
+      # (the motor got q instead of target in that loop).
+      braked=self.braked[:k].copy(),
       # One row per command that reached the motors:
       # command number, frame number, t_capture, t_written (proc 1), t_dispatched.
       dispatch=np.array(self.dispatch, dtype=np.float64).reshape(-1, 5),
@@ -150,7 +161,18 @@ class MotorProcess:
     self.status = MotorStatus.STARTING
     self.target = self.home.copy()
     self.q = self.home.copy()
+    self.dq = np.zeros(6)
     self.n_step_clamped = 0
+    self.max_joint_speed = (
+      None if self.cfg.max_joint_speed_rad_s is None
+      else np.asarray(self.cfg.max_joint_speed_rad_s, float)
+    )
+    mjs = self.max_joint_speed
+    if mjs is not None and (mjs.shape != (6,) or np.any(mjs <= 0)):
+      raise ValueError(f"max_joint_speed_rad_s must be 6 positive values: {mjs}")
+    self.braked = np.zeros(6, bool)
+    self.n_brake_loops = np.zeros(6, int)
+    self.peak_speed = np.zeros(6)
     self._parent_pid = os.getppid()
     self.gravity = None
     if args.gravity_compensation:
@@ -201,11 +223,22 @@ class MotorProcess:
       self.n_step_clamped += 1
     return self.target + step
 
+  def _brake(self, target: np.ndarray) -> np.ndarray:
+    """Speed clip: joints faster than the limit get target = measured angle."""
+    if self.max_joint_speed is None:
+      self.braked[:] = False
+      return target
+    self.braked = np.abs(self.dq) > self.max_joint_speed
+    if not np.any(self.braked):
+      return target
+    self.n_brake_loops += self.braked
+    return np.where(self.braked, self.q, target)
+
   def _send(self, target: np.ndarray) -> None:
     # g(q) at the latest measured angles (one loop old, like the simulated
     # gravcomp that uses the current state).
     tau_ff = None if self.gravity is None else self.gravity(self.q)
-    self.bus.send(target, tau_ff)
+    self.bus.send(self._brake(target), tau_ff)
 
   def _io(self, t_loop: float) -> bool:
     """Send the target, read and publish feedback. False if feedback is bad."""
@@ -216,9 +249,10 @@ class MotorProcess:
       self._fail("no feedback from some motor")
       return False
     age = float(np.max(fb.age_s))
-    self.q = fb.q
+    self.q, self.dq = fb.q, fb.dq
+    self.peak_speed = np.maximum(self.peak_speed, np.abs(fb.dq))
     self.shm.write_joint_state(t - age, fb.q, fb.dq, fb.tau)
-    self.log.add(t, fb.q, fb.dq, fb.tau, self.target, age, self.status)
+    self.log.add(t, fb.q, fb.dq, fb.tau, self.target, age, self.status, self.braked)
     if self.status not in (MotorStatus.ERROR,):
       if age > self.cfg.feedback_timeout_s:
         self._fail(f"stale feedback ({age * 1000:.0f} ms)")
@@ -272,7 +306,7 @@ class MotorProcess:
         self._send(self.rest)
         fb = self.bus.read()
         if fb is not None:
-          self.q = fb.q
+          self.q, self.dq = fb.q, fb.dq
           self.shm.write_joint_state(t, fb.q, fb.dq, fb.tau)
         self._sleep_until_next(t)
     finally:
@@ -381,7 +415,7 @@ class MotorProcess:
         self._send(self.target)
         fb = self.bus.read()
         if fb is not None:
-          self.q = fb.q
+          self.q, self.dq = fb.q, fb.dq
           self.shm.write_joint_state(t, fb.q, fb.dq, fb.tau)
       except Exception:
         pass
@@ -393,6 +427,14 @@ class MotorProcess:
     self._set_status(MotorStatus.SHUTTING_DOWN)
     if self.n_step_clamped:
       print(f"[motor] target step was clamped {self.n_step_clamped} times", flush=True)
+    print(f"[motor] peak joint speed [rad/s]: {np.round(self.peak_speed, 2).tolist()}", flush=True)
+    if self.max_joint_speed is not None:
+      ms = self.n_brake_loops / self.cfg.loop_hz * 1e3
+      print(
+        f"[motor] speed brake (limit {self.max_joint_speed.tolist()} rad/s) was on for "
+        f"{np.round(ms, 1).tolist()} ms per joint",
+        flush=True,
+      )
     try:
       ok = self._run_trajectory(self.rest, stop_on_shutdown=False)
     except Exception:

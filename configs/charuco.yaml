@@ -3,8 +3,8 @@
 board:
   squares_x: 6
   squares_y: 4
-  square_length_m: 0.040     # ★印刷したボードのマスを定規で測った値に書き換える
-  marker_length_m: 0.030     # ★マーカー（黒い四角の中の模様）の一辺を測った値
+  square_length_m: 0.060     # ★印刷したボードのマスを定規で測った値に書き換える
+  marker_length_m: 0.045     # ★マーカー（黒い四角の中の模様）の一辺を測った値
   dictionary: DICT_4X4_50
 
 placement:

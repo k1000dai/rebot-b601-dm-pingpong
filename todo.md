@@ -114,7 +114,7 @@ uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --seconds
 uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3
 
 # ③ ChArUco ボードの作成 → 撮影 → 確認
-uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a4
+uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a3
 uv run python scripts/calibrate_extrinsics.py capture --out configs/extrinsics.yaml
 uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml
 
@@ -163,6 +163,14 @@ uv run python scripts/benchmark_policy.py \
 
 - [ ] 事前確認：フェーズ3が全部済み、C-1 で応答が大きくずれていない、可動範囲に人や物がない、いつでもアームの電源を切れる
 - [ ] [configs/real_robot.yaml](../configs/real_robot.yaml) の `rest_pose` を「脱力しても落ちない姿勢」にする
+- [ ] **関節速度の制限を入れる**（方策が動き出した瞬間に大きく振った事例への対策。方策の開始・停止条件は実装済み）
+  - 考え方：制限値は「sim での正常動作の上限より少しだけ上」に置く。正常な打球では効かず（sim とのずれを生まない）、暴走だけを止める
+  - 今の `max_target_step_rad: 0.5` は実機だけの制限で、1指令 0.5rad（90Hz で 45rad/s 相当）なので実質効いていない
+  - (a) 学習済みチェックポイントを sim で回し、関節ごとに「目標角の変化速度・加速度」「実測の関節速度」「追従誤差 `|目標 − 現在角|`」の最大値と 99.9 パーセンタイルを集計するスクリプトを作る。エピソード開始直後（〜0.1s）とそれ以降を分けて見る（開始直後だけ飛んでいるなら、開始時に目標を滑らかにつなぐ別の対策が要る）
+  - (b) モータプロセス（[motor_process.py](../src/rebot_pingpong_real/robot/motor_process.py) の `_safe`、500Hz）で、目標角の変化速度（と加速度）を関節ごとに制限する。上限は (a) の 99.9 パーセンタイル × 1.2 程度
+  - (c) 実測の関節速度・追従誤差が上限を超えたら、ダンピング停止（kp=0、kd だけ残す）する非常停止を入れる
+  - (d) 初回テスト用に、上限全体を下げるスロー運転モード（例：`--speed-scale 0.3`）を用意する
+  - 上限を sim の正常範囲より下げて常用する場合は、同じ制限を [actions.py](../src/rebot_pingpong/tasks/mdp/actions.py) にも入れて学習し直す
 - [ ] 実機で動かし、ログを残す（`--record` でカメラ映像も残す）
 - [ ] ログを解析して B-1〜B-3、C-3、D-2 を読む
 

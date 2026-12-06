@@ -2,8 +2,8 @@
 
 Steps (details: docs/calibration_guide.md):
 
-  1. board    make the printable A4 board (PNG + PDF)
-       uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a4
+  1. board    make the printable A3 board (PNG + PDF)
+       uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a3
   2. (print at 100%, measure a square, place the board, write configs/charuco.yaml)
   3. capture  detect the board, estimate T_cam_board, combine with the placement
        uv run python scripts/calibrate_extrinsics.py capture --out configs/extrinsics.yaml
@@ -282,8 +282,8 @@ def main() -> None:
   ap.add_argument("--config", type=Path, default=None, help="Default: configs/real_robot.yaml")
   sub = ap.add_subparsers(dest="cmd", required=True)
 
-  b = sub.add_parser("board", help="Write the printable A4 board")
-  b.add_argument("--out", type=Path, default=PROJECT_ROOT / "docs" / "charuco_a4")
+  b = sub.add_parser("board", help="Write the printable A3 board")
+  b.add_argument("--out", type=Path, default=PROJECT_ROOT / "docs" / "charuco_a3")
   b.add_argument("--dpi", type=int, default=300)
   b.add_argument("--squares-x", dest="squares_x", type=int)
   b.add_argument("--squares-y", dest="squares_y", type=int)

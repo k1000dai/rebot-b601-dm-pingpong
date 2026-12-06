@@ -40,24 +40,24 @@ T_world_cam = T_world_board · (T_cam_board)⁻¹
 ## 1. ボードを印刷する
 
 ```bash
-uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a4
+uv run python scripts/calibrate_extrinsics.py board --out docs/charuco_a3
 ```
 
-`docs/charuco_a4.pdf` と `docs/charuco_a4.png` ができます。仕様は **A4 横・6×4マス・1マス 40mm・マーカー 30mm・DICT_4X4_50** です。
+`docs/charuco_a3.pdf` と `docs/charuco_a3.png` ができます。仕様は **A3 横・6×4マス・1マス 60mm・マーカー 45mm・DICT_4X4_50**（ボード全体 360×240mm）です。
 
 印刷するときの注意：
 
-- PDF を **「実際のサイズ」「100%」** で印刷する（「用紙に合わせる」は使わない）
+- PDF を **A3 用紙**に、**「実際のサイズ」「100%」** で印刷する（「用紙に合わせる」は使わない。A4 に縮小されるとマスが 60mm でなくなります）
 - 普通紙はたわむので、**平らで硬い板**（アクリル板、厚紙、スチレンボード）に貼る。ボードが曲がっていると姿勢を誤ります
 - 光沢紙は避ける。照明が映り込むと、モノクロ画像でマスが白く飛びます
 
 ### 印刷したら必ず寸法を測る
-プリンタは数％ずれて印刷することがあります。**定規でマスを測り**、値を [configs/charuco.yaml](../configs/charuco.yaml) に書きます。1マスより、端から端まで6マス分（約 240mm）を測って 6 で割る方が正確です。
+プリンタは数％ずれて印刷することがあります。**定規でマスを測り**、値を [configs/charuco.yaml](../configs/charuco.yaml) に書きます。1マスより、端から端まで6マス分（約 360mm）を測って 6 で割る方が正確です。
 
 ```yaml
 board:
-  square_length_m: 0.0400   # ← 測った値（例：239.4mm / 6 = 0.0399）
-  marker_length_m: 0.0300   # ← マーカーの黒い外枠の一辺
+  square_length_m: 0.0600   # ← 測った値（例：359.1mm / 6 = 0.05985）
+  marker_length_m: 0.0450   # ← マーカーの黒い外枠の一辺
 ```
 
 マスの大きさが 1% 違うと、カメラまでの距離も 1% ずれます（距離 1m なら 1cm）。手順 4 の「depth / PnP distance」で、この間違いに気づけるようにしてあります。

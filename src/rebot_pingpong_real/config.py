@@ -243,6 +243,11 @@ class MotorCfg:
   feedback_timeout_s: float = 0.05
   max_target_step_rad: float = 0.5
   """Safety clamp on the change of the target between two commands."""
+  max_joint_speed_rad_s: list[float] | None = None
+  """Speed clip per joint [rad/s] on the MEASURED joint speed. A joint above it gets
+  its target replaced by its measured angle (only kd damping and gravity
+  feed-forward act) until it is below the limit again. None = off. Measure the
+  simulated speeds with scripts/measure_sim_joint_speed.py."""
   joint_limit_margin_rad: float = 0.05
   max_target_from_home_rad: list[float] | None = None
   """Per joint: targets are kept within HOME +- this [rad] (on top of the joint

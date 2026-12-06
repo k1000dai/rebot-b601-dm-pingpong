@@ -1,4 +1,4 @@
-"""ChArUco board: printable A4 image, detection, and the board pose in the camera.
+"""ChArUco board: printable A3 image, detection, and the board pose in the camera.
 
 Board frame (OpenCV convention, checked on the generated image):
   origin = the board corner marked "ORIGIN" on the printout (top-left of the image)
@@ -22,16 +22,16 @@ import cv2
 import numpy as np
 import yaml
 
-A4_LANDSCAPE_MM = (297.0, 210.0)
+A3_LANDSCAPE_MM = (420.0, 297.0)
 
 
 @dataclass
 class BoardSpec:
   squares_x: int = 6
   squares_y: int = 4
-  square_length_m: float = 0.040
+  square_length_m: float = 0.060
   """Measure on the PRINTED board and write the measured value here."""
-  marker_length_m: float = 0.030
+  marker_length_m: float = 0.045
   dictionary: str = "DICT_4X4_50"
 
   def make_board(self) -> cv2.aruco.CharucoBoard:
@@ -88,13 +88,13 @@ def load_charuco_config(path: str | Path) -> tuple[BoardSpec, BoardPlacement]:
 
 
 def render_printable(spec: BoardSpec, dpi: int = 300) -> np.ndarray:
-  """A4 landscape page (grayscale) with the board centered and axis labels."""
+  """A3 landscape page (grayscale) with the board centered and axis labels."""
   mm2px = dpi / 25.4
-  page_w, page_h = (int(round(v * mm2px)) for v in A4_LANDSCAPE_MM)
+  page_w, page_h = (int(round(v * mm2px)) for v in A3_LANDSCAPE_MM)
   bw_m, bh_m = spec.size_m
   bw, bh = int(round(bw_m * 1000 * mm2px)), int(round(bh_m * 1000 * mm2px))
   if bw > page_w - 2 * 5 * mm2px or bh > page_h - 2 * 12 * mm2px:
-    raise ValueError("Board does not fit on A4 landscape with margins.")
+    raise ValueError("Board does not fit on A3 landscape with margins.")
   board_img = spec.make_board().generateImage((bw, bh), marginSize=0, borderBits=1)
 
   page = np.full((page_h, page_w), 255, np.uint8)
@@ -107,7 +107,7 @@ def render_printable(spec: BoardSpec, dpi: int = 300) -> np.ndarray:
   arrow = int(30 * mm2px)
   # Origin mark and +x / +y arrows, outside the board.
   cv2.circle(page, (x0, y0), int(2.5 * mm2px), 0, lw)
-  cv2.putText(page, "ORIGIN", (x0 - int(30 * mm2px), y0 - gap), font, scale, 0, lw)
+  cv2.putText(page, "ORIGIN", (x0 - int(20 * mm2px), y0 - gap), font, scale, 0, lw)
   cv2.arrowedLine(page, (x0, y0 - gap), (x0 + arrow, y0 - gap), 0, lw, tipLength=0.2)
   cv2.putText(page, "+x", (x0 + arrow + gap // 2, y0 - gap + int(2 * mm2px)), font, scale, 0, lw)
   cv2.arrowedLine(page, (x0 - gap, y0), (x0 - gap, y0 + arrow), 0, lw, tipLength=0.2)

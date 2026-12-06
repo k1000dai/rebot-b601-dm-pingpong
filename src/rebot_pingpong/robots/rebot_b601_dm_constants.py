@@ -260,9 +260,10 @@ RESTITUTION_CALIBRATION: tuple[tuple[float, float], ...] = (
 
 # Domain randomization range for e (sampled uniformly per episode) and the nominal
 # value used when DR is off (play mode, standalone scripts).
-# Real measurement (A-1): ball dropped onto the paddle held by the arm bounced back to
-# 0.4x the drop height -> e = sqrt(h1 / h0) = sqrt(0.4) ~= 0.63. Range is +/-0.09
-# around it.
+# Real measurement (A-1): ball dropped onto the paddle lying flat on the floor bounced
+# back to 0.4x the drop height -> e = sqrt(h1 / h0) = sqrt(0.4) ~= 0.63. The paddle was
+# level, so this is the true ball/paddle e, matching how RESTITUTION_CALIBRATION is
+# measured (level paddle at HOME). Range is +/-0.09 around it.
 RESTITUTION_RANGE: tuple[float, float] = (0.54, 0.72)
 NOMINAL_RESTITUTION: float = 0.63
 
