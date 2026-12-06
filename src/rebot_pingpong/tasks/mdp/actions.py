@@ -33,6 +33,17 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   """Probability that a camera frame is lost. The policy does not run for that frame,
   so the motors keep the previous target until the next frame (1/90 s later)."""
 
+  frame_drop_rate_range: tuple[float, float] | None = None
+  """If set, overrides ``frame_drop_prob``: each episode draws its own long-run drop
+  rate from this range, and drops come in bursts (see ``frame_drop_burst_stay``).
+  Models the real robot, where the policy only runs on frames with a valid ball
+  state, so a detection that keeps failing for a few frames skips several policy
+  steps in a row (2026-12-06 run: ~2/3 of the frames had no valid ball)."""
+
+  frame_drop_burst_stay: float = 0.0
+  """Probability that the frame after a dropped frame is dropped too (Markov chain;
+  mean burst length 1 / (1 - stay)). Only with ``frame_drop_rate_range``."""
+
   gravity_compensation: bool = False
   """Whether the robot model compensates its own weight through the joint motors
   (``GRAVITY_COMPENSATION`` in rebot_b601_dm_constants). The compensation itself is
@@ -89,6 +100,8 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._processed_actions = self._target_from_raw(self._raw_actions).clone()
     self._prev_target = self._processed_actions.clone()
     self._delay = torch.zeros(n, dtype=torch.long, device=dev)
+    self._drop_rate = torch.zeros(n, device=dev)
+    self._dropped_last = torch.zeros(n, dtype=torch.bool, device=dev)
     self._substep = 0
     self._physics_dt = float(env.physics_dt)
     self._corrections: list[dict[str, float | int]] = []
@@ -139,8 +152,21 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     super().process_actions(actions)
 
     n, dev = self.num_envs, self.device
-    if self.cfg.frame_drop_prob > 0.0:
+    dropped = None
+    if self.cfg.frame_drop_rate_range is not None:
+      # Two-state Markov chain with stationary drop rate r and P(drop | drop) = stay.
+      stay = torch.minimum(
+        torch.full_like(self._drop_rate, self.cfg.frame_drop_burst_stay), self._drop_rate
+      ) if self.cfg.frame_drop_burst_stay > 0.0 else self._drop_rate
+      start = torch.clamp(self._drop_rate * (1.0 - stay) / (1.0 - self._drop_rate).clamp(min=1e-6), max=1.0)
+      p = torch.where(self._dropped_last, stay, start)
+      dropped = torch.rand(n, device=dev) < p
+      # Never drop the first step of an episode (the policy must act once to start).
+      dropped &= self._env.episode_length_buf > 0
+      self._dropped_last = dropped
+    elif self.cfg.frame_drop_prob > 0.0:
       dropped = torch.rand(n, device=dev) < self.cfg.frame_drop_prob
+    if dropped is not None:
       self._raw_actions[dropped] = applied_raw[dropped]
       self._processed_actions[dropped] = applied_target[dropped]
 
@@ -194,5 +220,10 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._processed_actions[env_ids] = default[env_ids]
     self._prev_target[env_ids] = default[env_ids]
     self._delay[env_ids] = 0
+    if self.cfg.frame_drop_rate_range is not None:
+      lo, hi = self.cfg.frame_drop_rate_range
+      k = self._drop_rate[env_ids].shape[0]
+      self._drop_rate[env_ids] = torch.empty(k, device=self.device).uniform_(lo, hi)
+      self._dropped_last[env_ids] = False
     self._correction_q[env_ids] = default[env_ids]
     self._correction_dq[env_ids] = 0.0
