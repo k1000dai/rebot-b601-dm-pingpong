@@ -175,13 +175,14 @@ class ControlCfg:
   # training data. Distances are from the paddle center at the HOME pose.
   start_max_xy_m: float = 0.10
   """Start: the ball is at most this far horizontally (sim spawn: +-6 cm per axis)."""
-  start_height_range_m: tuple[float, float] = (0.15, 0.60)
+  start_height_range_m: tuple[float, float] = (0.12, 0.60)
   """Start: the ball is this high above the paddle (sim spawn: 19..29 cm). The lower
   end keeps a late detection (ball first seen just above the paddle, already fast)
   from starting the policy in an "about to hit" state it never started from."""
-  start_min_valid_frames: int = 5
+  start_min_valid_frames: int = 3
   """Start: the ball has been valid for this many consecutive frames of the same
-  segment (a one-off false detection cannot start the policy)."""
+  segment (a one-off false detection cannot start the policy). With 5 frames a ball
+  dropped from ~22 cm was already below 15 cm when it became eligible (13:34 run)."""
   start_require_falling: bool = True
   """Start: the ball moves down (a ball still in the hand or tossed up does not count)."""
   start_max_speed_xy_m_s: float = 0.5
