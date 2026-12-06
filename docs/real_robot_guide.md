@@ -282,14 +282,50 @@ uv run python scripts/run_real.py \
 見えない・ヒット直後で点が足りない、などで状態が無効なフレームでは、**方策を動かさず、前の目標角度を保ちます**（フレーム落ちと同じ扱い、§10.7）。ヒットのたびに約3フレーム（33ms）続きます。このとき、方策の観測の「前回の行動」も更新しません。
 
 ### 6.4 ログ
-`logs/real/<日時>/` に保存されます（`logs/` は git に入りません）。
+**オプションを付けなくても**、`logs/real/<日時>/` に自動で保存されます（保存先は `--log-dir` で変えられます。`logs/` は git に入りません）。`frame_log.npz` は `motors.log_flush_s` ごとに途中保存もされるので、途中で止まってもそこまでの記録は残ります。
 
 | ファイル | 中身 |
 |---|---|
 | `frame_log.npz` | プロセス1の1フレーム1行：撮影・受信・知覚終了・指令の時刻、ボールの状態、関節角度、行動、目標角度、処理時間 |
 | `motor_log.npz` | モータ側のループごと：関節の角度・角速度・トルク、目標、フィードバックの古さ。指令ごとの「モータへ送った時刻」 |
 | `config.json`、`training_spec.txt` | 使った設定 |
-| `camera.db3` | `--record` を付けたときだけ。あとで `test_ball_detection.py` にかけられる |
+| `camera.db3` | `--record` を付けたときだけ。カメラの生データ（下の「動画を残す」） |
+| `frame_log.csv` | `export_run_log_csv.py` を実行したときだけ（下の「CSV にする」） |
+
+#### CSV にする（実機で実際に使われた値）
+```bash
+uv run python scripts/export_run_log_csv.py logs/real/<日時>
+# -> logs/real/<日時>/frame_log.csv
+```
+
+`frame_log.npz` を、1フレーム1行の CSV に変換します。**方策が実際に受け取ったボールの状態**や、関節角度・目標角度がそのまま入っています。主な列は次のとおりです。
+
+| 列 | 中身 |
+|---|---|
+| `t_s` | 最初のフレームからの経過時間 [s] |
+| `latency_ms` | 撮影 → モータへ指令を書くまでの時間 [ms] |
+| `frame_number` | カメラのフレーム番号。`camera.db3` から作った動画・CSV と突き合わせるのに使う |
+| `detected`、`valid` | ボールが検出できたか、状態（位置・速度）が有効か（1/0） |
+| `active`、`ran_policy` | 方策が ON か、このフレームで方策を動かしたか |
+| `gate` | 方策を開始・停止しなかった理由（空なら特になし） |
+| `ball_pos_x/y/z`、`ball_vel_x/y/z` | 推定したボールの位置 [m]・速度 [m/s]（ワールド座標）。無効なフレームは空欄 |
+| `paddle_pos_x/y/z` | ラケットの位置 [m] |
+| `q_joint1〜6`、`dq_joint1〜6` | 関節の角度 [rad]・角速度 [rad/s] |
+| `action_joint1〜6`、`target_joint1〜6` | 方策の出力、モータへの目標角度 [rad] |
+| `t_detect_ms` など | 各処理の時間 [ms] |
+
+#### 動画を残す（`--record`）
+`--record` を付けて実行すると `camera.db3` が保存されるので、§5.2 と同じように解析すると、検出結果を重ねた動画と CSV ができます。
+
+```bash
+uv run python scripts/test_ball_detection.py --bag logs/real/<日時>/camera.db3 \
+    --extrinsics configs/extrinsics.yaml
+# -> camera.mp4、camera_frames.csv、camera_summary.json
+```
+
+- `camera_frames.csv` は**オフラインで計算し直した値**です。実機で方策が使った値は `frame_log.csv` の方です。両者は `frame_number` で突き合わせられます
+- 録画はカメラを起動した瞬間から始まり、`test_ball_detection.py` は最初の数十フレームを背景に使います。**起動する前から、ボールを視野の外に出しておいてください**
+- 録画は圧縮しないので CPU 負荷は小さいですが、ディスクへ**毎秒約 100MB** 書き込みます（1分で約 6GB）。保存先は速いディスクにしてください（WSL なら `/mnt/c` などの Windows 側は避ける）。影響が気になるときは、`--no-robot` で録画あり・なしを実行して、§8.1 の B-1〜B-3 を比べます
 
 ---
 
@@ -328,6 +364,8 @@ MIT モードで合わない場合の代わりの案（[configs/real_robot.yaml]
 ```bash
 uv run python scripts/analyze_run_log.py logs/real/<日時>
 ```
+
+（1フレームずつの値を表計算ソフトなどで見たいときは、§6.4 の `export_run_log_csv.py` で CSV にします。）
 
 | 出力 | 何が分かるか | 反映先 |
 |---|---|---|

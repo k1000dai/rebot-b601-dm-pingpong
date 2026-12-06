@@ -175,8 +175,14 @@ class ControlCfg:
   # training data. Distances are from the paddle center at the HOME pose.
   start_max_xy_m: float = 0.10
   """Start: the ball is at most this far horizontally (sim spawn: +-6 cm per axis)."""
-  start_height_range_m: tuple[float, float] = (0.05, 0.60)
-  """Start: the ball is this high above the paddle (sim spawn: 19..29 cm)."""
+  start_height_range_m: tuple[float, float] = (0.12, 0.60)
+  """Start: the ball is this high above the paddle (sim spawn: 19..29 cm). The lower
+  end keeps a late detection (ball first seen just above the paddle, already fast)
+  from starting the policy in an "about to hit" state it never started from."""
+  start_min_valid_frames: int = 3
+  """Start: the ball has been valid for this many consecutive frames of the same
+  segment (a one-off false detection cannot start the policy). With 5 frames a ball
+  dropped from ~22 cm was already below 15 cm when it became eligible (13:34 run)."""
   start_require_falling: bool = True
   """Start: the ball moves down (a ball still in the hand or tossed up does not count)."""
   start_max_speed_xy_m_s: float = 0.5
@@ -188,6 +194,18 @@ class ControlCfg:
   stop_xy_m: float = 0.30
   """Stop: a valid ball this far horizontally stops the policy and returns to HOME
   (sim ends the episode at 45 cm). Must be larger than start_max_xy_m."""
+  stop_static_speed_m_s: float = 0.3
+  stop_static_s: float = 0.15
+  """Stop: a valid ball slower than stop_static_speed_m_s for stop_static_s while it is
+  more than 5 cm above the HOME paddle is not a ball in flight (a hand, a false
+  detection). A real ball is that slow only for ~0.06 s around its apex."""
+  predict_max_s: float = 0.15
+  """While the policy runs and the ball is briefly invalid (missed detection), the
+  policy keeps running every frame on the ball state predicted by the parabola fit,
+  for at most this long. The prediction stops at the paddle: once the predicted
+  ball would be at/below the paddle surface, the policy holds its last target until
+  the ball is seen again (as after a hit in training). 0 = hold on every invalid
+  frame (old behavior)."""
 
 
 @dataclass

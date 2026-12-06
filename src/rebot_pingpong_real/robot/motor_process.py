@@ -144,10 +144,14 @@ class MotorProcess:
     self.home = np.asarray(args.home, float)
     self.lo = np.asarray(args.lower, float) + self.cfg.joint_limit_margin_rad
     self.hi = np.asarray(args.upper, float) - self.cfg.joint_limit_margin_rad
+    self.cmd_lo, self.cmd_hi = self.lo, self.hi
     if self.cfg.max_target_from_home_rad is not None:
       r = np.asarray(self.cfg.max_target_from_home_rad, float)
-      self.lo = np.maximum(self.lo, self.home - r)
-      self.hi = np.minimum(self.hi, self.home + r)
+      # Only for policy commands (_safe). Startup, homing, hold and shutdown use the
+      # joint limits: clipping the start pose into this range made the initial target
+      # jump from the folded pose to the range edge (shoulder/elbow ~5 rad/s at start).
+      self.cmd_lo = np.maximum(self.lo, self.home - r)
+      self.cmd_hi = np.minimum(self.hi, self.home + r)
     self.max_speed = (
       None if self.cfg.max_target_speed_rad_s is None
       else np.asarray(self.cfg.max_target_speed_rad_s, float)
@@ -214,7 +218,7 @@ class MotorProcess:
   def _safe(self, target: np.ndarray, dt: float) -> np.ndarray:
     """Joint limits / HOME range and caps on how far one command may move the target.
     ``dt``: time since the previous command [s] (for max_target_speed_rad_s)."""
-    t = np.clip(target, self.lo, self.hi)
+    t = np.clip(target, self.cmd_lo, self.cmd_hi)
     cap = np.full(6, self.cfg.max_target_step_rad)
     if self.max_speed is not None:
       cap = np.minimum(cap, self.max_speed * max(dt, 1.0 / self.cfg.loop_hz))
