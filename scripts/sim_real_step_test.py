@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from rebot_pingpong_real.config import JOINT_NAMES, ROBOT_XML, load_config
+from rebot_pingpong_real.robot.gravity import GravityModel
 from rebot_pingpong_real.robot.motor_bus import MotorbridgeBus
 
 
@@ -85,6 +86,7 @@ def simulate(args: argparse.Namespace) -> Path:
   kd = kd * float(getattr(args, "damping_scale", 1.0))
   model = mujoco.MjModel.from_xml_path(str(ROBOT_XML))
   data = mujoco.MjData(model)
+  gravity = GravityModel() if args.gravity_compensation else None
   joint = args.joint - 1
   ids = np.array([model.joint(n).id for n in JOINT_NAMES])
   qadr = np.array([model.jnt_qposadr[i] for i in ids])
@@ -102,6 +104,8 @@ def simulate(args: argparse.Namespace) -> Path:
     q[k] = data.qpos[qadr]
     dq[k] = data.qvel[dadr]
     command = kp * (target[k] - q[k]) - kd * dq[k]
+    if gravity is not None:
+      command += gravity(q[k])
     command = np.clip(command, -EFFORT_LIMIT, EFFORT_LIMIT)
     data.qfrc_applied[:] = 0.0
     data.qfrc_applied[dadr] = command
@@ -113,25 +117,37 @@ def simulate(args: argparse.Namespace) -> Path:
   return path
 
 
-def _ramp(bus: MotorbridgeBus, q0: np.ndarray, q1: np.ndarray, speed: float, hz: float, record: list) -> None:
+def _send(bus: MotorbridgeBus, target: np.ndarray, gravity: GravityModel | None, q: np.ndarray) -> None:
+  """Send the same PD + g(q) command used by the gravity-compensated runner."""
+  bus.send(target, None if gravity is None else gravity(q))
+
+
+def _ramp(
+  bus: MotorbridgeBus, q0: np.ndarray, q1: np.ndarray, speed: float, hz: float,
+  record: list, gravity: GravityModel | None,
+) -> None:
   duration = max(0.25, float(np.max(np.abs(q1 - q0))) / speed)
   start = time.monotonic()
+  q_for_gravity = q0.copy()
   while True:
     u = min((time.monotonic() - start) / duration, 1.0)
     # Minimum-jerk interpolation avoids the kick of a linear ramp.
     s = 10 * u**3 - 15 * u**4 + 6 * u**5
     target = q0 + s * (q1 - q0)
-    bus.send(target)
+    _send(bus, target, gravity, q_for_gravity)
     fb = bus.read()
     if fb is None:
       raise RuntimeError("lost motor feedback while moving to HOME")
+    q_for_gravity = fb.q.copy()
     record.append((time.monotonic(), fb.q.copy(), fb.dq.copy(), fb.tau.copy(), target.copy()))
     if u >= 1.0:
       return
     time.sleep(1.0 / hz)
 
 
-def _soft_disable(bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float) -> None:
+def _soft_disable(
+  bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float, gravity: GravityModel | None,
+) -> None:
   """Hold the rest pose while easing MIT gains down before torque is cut."""
   if cfg.mode != "mit" or cfg.soft_disable_duration_s <= 0.0:
     bus.disable()
@@ -140,7 +156,7 @@ def _soft_disable(bus: MotorbridgeBus, cfg, q_hold: np.ndarray, hz: float) -> No
   try:
     for scale in np.linspace(1.0, cfg.soft_disable_min_gain_scale, n):
       bus.set_mit_gain_scale(float(scale))
-      bus.send(q_hold)
+      _send(bus, q_hold, gravity, q_hold)
       time.sleep(1.0 / hz)
   finally:
     bus.set_mit_gain_scale(1.0)
@@ -174,6 +190,9 @@ def vibrate(args: argparse.Namespace) -> Path:
     raise SystemExit("This is a hardware command; set motors.backend: motorbridge in the config")
   kp, kd = _gains(cfg)
   joint = args.joint - 1
+  if args.gravity_compensation and cfg.motors.mode != "mit":
+    raise SystemExit("Gravity compensation needs motors.mode: mit")
+  gravity = GravityModel() if args.gravity_compensation else None
   center = HOME.copy()
   center[joint] += args.center_offset
   if not (LOWER[joint] + 0.10 <= center[joint] - abs(args.amplitude)
@@ -193,7 +212,8 @@ def vibrate(args: argparse.Namespace) -> Path:
     print("Motors will move slowly to the test center, vibrate joint %d, then return to the initial pose." % args.joint)
     bus.enable()
     enabled = True
-    _ramp(bus, q_initial, center, cfg.motors.homing_speed_rad_s, args.hz, [])
+    _ramp(bus, q_initial, center, cfg.motors.homing_speed_rad_s, args.hz, [], gravity)
+    q_for_gravity = center.copy()
     start = time.monotonic()
     while True:
       elapsed = time.monotonic() - start
@@ -201,10 +221,11 @@ def vibrate(args: argparse.Namespace) -> Path:
         min(elapsed, args.duration), joint, args.amplitude, args.frequency_hz,
         args.duration, args.ramp, args.center_offset,
       )
-      bus.send(target)
+      _send(bus, target, gravity, q_for_gravity)
       state = bus.read()
       if state is None:
         raise RuntimeError("lost motor feedback during the vibration test")
+      q_for_gravity = state.q.copy()
       records.append((elapsed, state.q.copy(), state.dq.copy(), state.tau.copy(), target.copy()))
       if elapsed >= args.duration:
         break
@@ -223,10 +244,10 @@ def vibrate(args: argparse.Namespace) -> Path:
       if enabled and q_initial is not None:
         current = bus.read()
         if current is not None:
-          _ramp(bus, current.q, q_initial, cfg.motors.homing_speed_rad_s, args.hz, [])
+          _ramp(bus, current.q, q_initial, cfg.motors.homing_speed_rad_s, args.hz, [], gravity)
     finally:
       if enabled and q_initial is not None:
-        _soft_disable(bus, cfg.motors, q_initial, args.hz)
+        _soft_disable(bus, cfg.motors, q_initial, args.hz, gravity)
       bus.close()
 
 
@@ -240,6 +261,9 @@ def real(args: argparse.Namespace) -> Path:
     raise SystemExit("This is a hardware command; set motors.backend: motorbridge in the config")
   kp, kd = _gains(cfg)
   joint = args.joint - 1
+  if args.gravity_compensation and cfg.motors.mode != "mit":
+    raise SystemExit("Gravity compensation needs motors.mode: mit")
+  gravity = GravityModel() if args.gravity_compensation else None
   if not (LOWER[joint] + 0.10 <= HOME[joint] + args.amplitude <= UPPER[joint] - 0.10):
     raise SystemExit("Requested target violates the 0.10 rad joint-limit safety margin")
 
@@ -255,17 +279,19 @@ def real(args: argparse.Namespace) -> Path:
     print("Motors will now enable and move slowly to HOME. Ctrl+C returns to HOME and disables them.")
     bus.enable()
     enabled = True
-    _ramp(bus, fb.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, ramp_records)
+    _ramp(bus, fb.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, ramp_records, gravity)
+    q_for_gravity = HOME.copy()
     # Synchronize the timestamp origin with the real command trajectory.
     start = time.monotonic()
     end = args.settle + args.hold + args.settle
     while True:
       elapsed = time.monotonic() - start
       target = _target_schedule(np.array([elapsed]), joint, args.amplitude, args.settle, args.hold)[0]
-      bus.send(target)
+      _send(bus, target, gravity, q_for_gravity)
       state = bus.read()
       if state is None:
         raise RuntimeError("lost motor feedback during the test")
+      q_for_gravity = state.q.copy()
       test_records.append((elapsed, state.q.copy(), state.dq.copy(), state.tau.copy(), target.copy()))
       if elapsed >= end:
         break
@@ -284,10 +310,10 @@ def real(args: argparse.Namespace) -> Path:
       if enabled:
         current = bus.read()
         if current is not None:
-          _ramp(bus, current.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, [])
+          _ramp(bus, current.q, HOME, cfg.motors.homing_speed_rad_s, args.hz, [], gravity)
     finally:
       if enabled:
-        _soft_disable(bus, cfg.motors, HOME, args.hz)
+        _soft_disable(bus, cfg.motors, HOME, args.hz, gravity)
       bus.close()
 
 
@@ -334,6 +360,9 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--duration", type=float, default=1.4, help="simulation only")
     q.add_argument("--hz", type=float, default=250.0)
     q.add_argument("--out", type=Path, default=None)
+    q.add_argument("--no-gravity-compensation", dest="gravity_compensation", action="store_false",
+                   help="Disable the default PD + gravity feed-forward test command.")
+    q.set_defaults(gravity_compensation=True)
   sub.choices["real"].add_argument("--i-understand-this-moves-the-arm", action="store_true")
   q = sub.add_parser("vibrate", help="small band-limited hardware tracking test")
   q.add_argument("--config", type=Path, default=None)
@@ -346,6 +375,9 @@ def parser() -> argparse.ArgumentParser:
                  help="Offset from HOME for this joint's vibration center [rad].")
   q.add_argument("--hz", type=float, default=250.0)
   q.add_argument("--out", type=Path, default=None)
+  q.add_argument("--no-gravity-compensation", dest="gravity_compensation", action="store_false",
+                 help="Disable the default PD + gravity feed-forward test command.")
+  q.set_defaults(gravity_compensation=True)
   q.add_argument("--i-understand-this-moves-the-arm", action="store_true")
   q = sub.add_parser("compare")
   q.add_argument("real_log", type=Path)
