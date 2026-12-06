@@ -23,7 +23,7 @@ detector:                    # M1：2D検出（§3）
   min_range_m: 0.20
   max_range_m: 1.0
   bg_margin_m: 0.05          # 背景よりこれだけ手前なら「前景」
-  brightness_threshold: 120  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
+  brightness_threshold: 30  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
   depth_missing_path: true   # 深度が抜けた明るい画素からも候補を作る（§3.3）
   depth_missing_min_bg_diff: 40
   open_kernel_px: 3
