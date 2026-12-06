@@ -236,6 +236,7 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
         )
         phase_ids = c["payload_phase_joint_ids"]
         if phase_ids:
+          target_ids = self._target_ids.tolist()
           if any(joint_id not in target_ids for joint_id in phase_ids):
             raise ValueError("Payload phase joint is not part of this action term")
           phase = sum(target[:, target_ids.index(joint_id)] for joint_id in phase_ids)
