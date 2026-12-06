@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import copy
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -30,6 +31,10 @@ def main() -> None:
   parser.add_argument("--background-frames", type=int, default=60)
   parser.add_argument("--max-skew-ms", type=float, default=4.0)
   parser.add_argument("--max-reproj-px", type=float, default=2.0)
+  parser.add_argument("--width", type=int, default=None,
+                      help="Use this common live width instead of calibration resolution")
+  parser.add_argument("--height", type=int, default=None,
+                      help="Use this common live height instead of calibration resolution")
   parser.add_argument("--no-window", action="store_true")
   args = parser.parse_args()
   calibration = StereoCalibration.load(args.calibration)
@@ -38,13 +43,23 @@ def main() -> None:
   left_cfg.serial, right_cfg.serial = calibration.left_serial, calibration.right_serial
   # The two D4xx cameras may have different USB links.  Use the respective
   # calibration resolution; intrinsics and triangulation remain valid per camera.
-  left_cfg.width, left_cfg.height, left_cfg.fps = calibration.left.width, calibration.left.height, args.fps
-  right_cfg.width, right_cfg.height, right_cfg.fps = calibration.right.width, calibration.right.height, args.fps
+  if (args.width is None) != (args.height is None):
+    raise SystemExit("Specify both --width and --height, or neither")
+  if args.width is None:
+    left_cfg.width, left_cfg.height = calibration.left.width, calibration.left.height
+    right_cfg.width, right_cfg.height = calibration.right.width, calibration.right.height
+  else:
+    left_cfg.width = right_cfg.width = args.width
+    left_cfg.height = right_cfg.height = args.height
+  left_cfg.fps = right_cfg.fps = args.fps
   left_cfg.visual_preset = right_cfg.visual_preset = None
   left_cfg.emitter_enabled = right_cfg.emitter_enabled = False
   pair = SoftSyncedRealSensePair(left_cfg, right_cfg, args.max_skew_ms / 1000.0)
   pair.start()
   try:
+    # Extrinsic geometry is resolution-independent.  Query the actual stream K
+    # here so a camera need not be re-calibrated merely to change resolution.
+    calibration = replace(calibration, left=pair.intrinsics[0], right=pair.intrinsics[1])
     backgrounds = []
     while len(backgrounds) < args.background_frames:
       item = pair.read()
