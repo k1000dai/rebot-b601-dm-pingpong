@@ -113,11 +113,17 @@ class RealRobotRunner:
     log_dir: str | Path,
     record_bag: bool = False,
     show: bool = False,
+    aux_serial: str | None = None,
+    aux_extrinsics_path: str | Path | None = None,
   ):
     self.cfg = cfg
     self.log_dir = Path(log_dir)
     self.log_dir.mkdir(parents=True, exist_ok=True)
     self.record_bag = record_bag
+    if (aux_serial is None) != (aux_extrinsics_path is None):
+      raise ValueError("The second camera needs both its serial and its extrinsics.")
+    self.aux_serial = aux_serial
+    self.aux_extr = Extrinsics.load(aux_extrinsics_path) if aux_extrinsics_path else None
     self.show = show
 
     self.policy = TrainedPolicy(checkpoint, cfg.policy.device, cfg.policy.num_threads)
@@ -222,9 +228,18 @@ class RealRobotRunner:
     last_flush = now()
     cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.db3" if self.record_bag else None)
     renderer = None
+    aux = None
+    if self.aux_serial is not None:
+      from rebot_pingpong_real.perception.aux_camera import AuxCamera
+
+      aux = AuxCamera(cfg, self.aux_serial, self.aux_extr,
+                      record_path=self.log_dir / "camera_aux.db3" if self.record_bag else None)
     try:
       self._start_motor_process()
       cam.start()
+      if aux is not None:
+        aux.start()
+        print(f"[runner] second camera {self.aux_serial} started")
       pipe = PerceptionPipeline(cfg, cam.intrinsics, self.extr, self._racket_pose_at)
       if self.show:
         from rebot_pingpong_real.perception.visualize import OverlayRenderer
@@ -235,6 +250,8 @@ class RealRobotRunner:
       input("\n[runner] Remove the ball from the camera view, then press Enter (background)...")
       bg_frames = cam.read_many(cfg.control.background_frames)
       pipe.build_background(bg_frames)
+      if aux is not None:
+        aux.build_background(cfg.control.background_frames)
       # Warm-up: the first OpenCV / numpy / MuJoCo calls are much slower than the
       # later ones (tens of ms), which would trip the motor watchdog at the first ball.
       pipe.warmup(bg_frames)
@@ -247,7 +264,11 @@ class RealRobotRunner:
         self.policy(self.builder.build(js[1], js[2], p, dummy, np.zeros(len(self.home))))
       pipe.estimator.reset()
       print("[runner] background ready.")
+      if aux is not None:
+        aux.start_thread()
       input("[runner] Press Enter to arm. The policy starts when a ball is seen. Ctrl+C to stop.\n")
+      if aux is not None:
+        aux.clear()
 
       target = self.home.copy()
       last_action = np.zeros(len(self.home))
@@ -267,6 +288,17 @@ class RealRobotRunner:
           print("[runner] WARNING: camera timeout")
           continue
         n_frames += 1
+
+        # Second camera: its observations up to this frame's capture time go into the
+        # estimator first, in time order (older than the last update are dropped).
+        n_aux, aux_pos = 0, np.full(3, np.nan)
+        if aux is not None:
+          for o in aux.take_until(frame.t_capture):
+            t_last = pipe.estimator._last_frame_t
+            if t_last is not None and o.t <= t_last:
+              continue
+            pipe.estimator.update(o.t, o)
+            n_aux, aux_pos = n_aux + 1, o.p_world
 
         res = pipe.process(frame)
         t_perc = now()
@@ -345,6 +377,8 @@ class RealRobotRunner:
           hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy, predicted=predicted,
           gate=gate_msg, ball_home_xy=self.gate.xy_dist(ball),
           ball_pos=ball.pos, ball_vel=ball.vel, q=q, dq=dq, paddle_pos=paddle.pos,
+          main_obs=res.observation.p_world if res.observation is not None else np.full(3, np.nan),
+          aux_n=n_aux, aux_pos=aux_pos,
           action=last_action, target=target,
           t_detect_ms=res.timings_ms["detect"], t_localize_ms=res.timings_ms["localize"],
           t_estimate_ms=res.timings_ms["estimate"], t_inference_ms=t_inf_ms,
@@ -366,6 +400,10 @@ class RealRobotRunner:
     finally:
       self._stop_motor_process()
       cam.stop()
+      if aux is not None:
+        aux.stop()
+        print(f"[runner] second camera: {aux.n_frames} frames, ball detected in "
+              f"{aux.n_detected}, 3D observations {aux.n_obs}")
       if flog.rows:
         flog.save(self.log_dir / "frame_log.npz")
       print(f"[runner] logs in {self.log_dir}")

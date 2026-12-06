@@ -120,6 +120,9 @@ class LocalizerCfg:
   allow_size_only: bool = True
   """If the ball has no depth, use the distance from its apparent size (large
   covariance) instead of dropping the observation."""
+  workspace_box_m: list[list[float]] | None = None
+  """[[x_min, y_min, z_min], [x_max, y_max, z_max]] in the robot frame: observations
+  outside are dropped (people / objects far from the paddle). None = no limit."""
 
 
 @dataclass

@@ -72,6 +72,12 @@ class BallLocalizer:
       R = self.extr.R
       p_world = self.extr.cam_to_world(p_cam)
       cov_world = R @ cov_cam @ R.T
+      box = self.cfg.workspace_box_m
+      if box is not None and not (
+        np.all(p_world >= np.asarray(box[0])) and np.all(p_world <= np.asarray(box[1]))
+      ):
+        self.last_reject_reason = "outside_workspace"
+        return None
     else:
       p_world, cov_world = p_cam.copy(), cov_cam
 

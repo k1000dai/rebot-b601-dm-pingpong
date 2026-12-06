@@ -44,6 +44,9 @@ localizer:                   # M2：3D化（§4）
   depth_size_max_sigma: 3.0
   depth_size_abs_tol_m: 0.02
   allow_size_only: true
+  # ロボット座標でこの箱の外の観測は捨てる（人や遠くの物の誤検出対策）。null = 制限なし
+  # 例：[[0.15, -0.35, 0.45], [0.80, 0.35, 1.40]]（HOME のラケット中心 (0.47, 0, 0.57) の周り）
+  workspace_box_m: null
 
 estimator:                   # M4：放物線フィットとヒット検出（§5）
   gravity: 9.80
