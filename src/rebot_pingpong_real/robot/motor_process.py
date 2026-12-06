@@ -167,6 +167,8 @@ class MotorProcess:
     self.q = self.home.copy()
     self.dq = np.zeros(6)
     self.n_step_clamped = 0
+    self.n_ramp_limited = 0
+    self.goal = self.home.copy()
     self.max_joint_speed = (
       None if self.cfg.max_joint_speed_rad_s is None
       else np.asarray(self.cfg.max_joint_speed_rad_s, float)
@@ -215,17 +217,26 @@ class MotorProcess:
       return True
     return not self._parent_alive()
 
-  def _safe(self, target: np.ndarray, dt: float) -> np.ndarray:
-    """Joint limits / HOME range and caps on how far one command may move the target.
-    ``dt``: time since the previous command [s] (for max_target_speed_rad_s)."""
+  def _safe(self, target: np.ndarray) -> np.ndarray:
+    """Joint limits / HOME range and the cap on how far one command may move the goal."""
     t = np.clip(target, self.cmd_lo, self.cmd_hi)
     cap = np.full(6, self.cfg.max_target_step_rad)
-    if self.max_speed is not None:
-      cap = np.minimum(cap, self.max_speed * max(dt, 1.0 / self.cfg.loop_hz))
-    step = np.clip(t - self.target, -cap, cap)
-    if np.any(np.abs(step - (t - self.target)) > 1e-9):
+    step = np.clip(t - self.goal, -cap, cap)
+    if np.any(np.abs(step - (t - self.goal)) > 1e-9):
       self.n_step_clamped += 1
-    return self.target + step
+    return self.goal + step
+
+  def _ramp(self, dt: float) -> None:
+    """Move the sent target toward the policy goal at <= max_target_speed_rad_s
+    (every loop, as the training env does every physics substep)."""
+    if self.max_speed is None:
+      self.target = self.goal.copy()
+      return
+    cap = self.max_speed * min(max(dt, 0.0), 0.01)
+    d = self.goal - self.target
+    if np.any(np.abs(d) > cap + 1e-12):
+      self.n_ramp_limited += 1
+    self.target = self.target + np.clip(d, -cap, cap)
 
   def _brake(self, target: np.ndarray) -> np.ndarray:
     """Speed clip: joints faster than the limit get target = measured angle."""
@@ -377,7 +388,8 @@ class MotorProcess:
     cfg = self.cfg
     last_number = 0
     last_cmd_t = now()
-    last_flush_t = last_cmd_t
+    last_flush_t = last_loop_t = last_cmd_t
+    self.goal = self.target.copy()
     while True:
       t = now()
       if self._should_stop():
@@ -386,15 +398,18 @@ class MotorProcess:
       cmd = self.shm.read_command()
       if cmd is not None and cmd[0] != last_number:
         number, t_written, t_capture, frame_number, target = cmd
-        dt_cmd = t - last_cmd_t
         last_number, last_cmd_t = number, t
         if self.status == MotorStatus.READY:
           self._set_status(MotorStatus.RUNNING)
         if self.status == MotorStatus.RUNNING:
-          self.target = self._safe(target, dt_cmd)
+          self.goal = self._safe(target)
           dispatched = (number, frame_number, t_capture, t_written)
+      if self.status == MotorStatus.RUNNING:
+        self._ramp(t - last_loop_t)
+      last_loop_t = t
       if self.status == MotorStatus.RUNNING and t - last_cmd_t > cfg.watchdog_timeout_s:
         self.target = np.clip(self.q, self.lo, self.hi)
+        self.goal = self.target.copy()
         self.shm.set_error(f"watchdog: no command for {(t - last_cmd_t) * 1000:.0f} ms")
         self._set_status(MotorStatus.HOLD)
       if not self._io(t):
@@ -431,6 +446,8 @@ class MotorProcess:
     self._set_status(MotorStatus.SHUTTING_DOWN)
     if self.n_step_clamped:
       print(f"[motor] target step was clamped {self.n_step_clamped} times", flush=True)
+    if self.n_ramp_limited:
+      print(f"[motor] target speed cap was active in {self.n_ramp_limited} loops", flush=True)
     print(f"[motor] peak joint speed [rad/s]: {np.round(self.peak_speed, 2).tolist()}", flush=True)
     if self.max_joint_speed is not None:
       ms = self.n_brake_loops / self.cfg.loop_hz * 1e3
