@@ -25,6 +25,8 @@ def main() -> None:
   parser.add_argument("--calibration", required=True, type=Path)
   parser.add_argument("--config", type=Path, default=None)
   parser.add_argument("--seconds", type=float, default=30.0)
+  parser.add_argument("--fps", type=int, default=30,
+                      help="Shared rate. USB2 D4xx supports 640x480 at 30fps, not 90fps.")
   parser.add_argument("--background-frames", type=int, default=60)
   parser.add_argument("--max-skew-ms", type=float, default=4.0)
   parser.add_argument("--max-reproj-px", type=float, default=2.0)
@@ -34,6 +36,12 @@ def main() -> None:
   cfg = load_config(args.config)
   left_cfg, right_cfg = copy.deepcopy(cfg.camera), copy.deepcopy(cfg.camera)
   left_cfg.serial, right_cfg.serial = calibration.left_serial, calibration.right_serial
+  # The two D4xx cameras may have different USB links.  Use the respective
+  # calibration resolution; intrinsics and triangulation remain valid per camera.
+  left_cfg.width, left_cfg.height, left_cfg.fps = calibration.left.width, calibration.left.height, args.fps
+  right_cfg.width, right_cfg.height, right_cfg.fps = calibration.right.width, calibration.right.height, args.fps
+  left_cfg.visual_preset = right_cfg.visual_preset = None
+  left_cfg.emitter_enabled = right_cfg.emitter_enabled = False
   pair = SoftSyncedRealSensePair(left_cfg, right_cfg, args.max_skew_ms / 1000.0)
   pair.start()
   try:
