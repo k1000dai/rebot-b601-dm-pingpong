@@ -74,7 +74,14 @@ def main() -> None:
         except ValueError as exc:
           text = str(exc)
       if not args.no_window:
-        view = np.hstack([cv2.cvtColor(left.ir, cv2.COLOR_GRAY2BGR), cv2.cvtColor(right.ir, cv2.COLOR_GRAY2BGR)])
+        left_view = cv2.cvtColor(left.ir, cv2.COLOR_GRAY2BGR)
+        right_view = cv2.cvtColor(right.ir, cv2.COLOR_GRAY2BGR)
+        # Calibration may use different valid D4xx resolutions (e.g. USB3 left,
+        # USB2 right). Resize only for display; triangulation uses native pixels.
+        if right_view.shape[0] != left_view.shape[0]:
+          width = round(right_view.shape[1] * left_view.shape[0] / right_view.shape[0])
+          right_view = cv2.resize(right_view, (width, left_view.shape[0]))
+        view = np.hstack([left_view, right_view])
         cv2.putText(view, text, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 0), 2)
         cv2.imshow("test_stereo_ball_3d", view)
         if cv2.waitKey(1) & 0xFF == ord("q"):
