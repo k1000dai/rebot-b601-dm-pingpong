@@ -62,6 +62,14 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   by the full 1.6 rad clip range in one step, and the real wrist reached ~13 rad/s).
   Joints without an entry are not limited."""
 
+  bounce_dir_std_deg: float = 0.0
+  """If > 0, right after each hit (same detection as ``post_hit_drop_steps``) the
+  ball's velocity is turned by a random angle, keeping its speed: tilt angle
+  |N(0, std)| [deg] away from the current direction, toward a uniformly random
+  azimuth. Models the real bounce direction scattering (paddle rubber, ball seam,
+  spin) that the rigid sim contact does not reproduce. Detected once per policy
+  step, so the change is applied up to one step (1/90 s) after the bounce."""
+
   post_hit_radius: float = 0.08
   """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
 
@@ -128,9 +136,8 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._dropped_last = torch.zeros(n, dtype=torch.bool, device=dev)
     self._post_hit_left = torch.zeros(n, dtype=torch.long, device=dev)
     self._last_ball_vz = torch.zeros(n, device=dev)
-    self._paddle_site_id = (
-      self._entity.find_sites(cfg.paddle_site)[0][0] if cfg.post_hit_drop_steps is not None else 0
-    )
+    self._detect_hits = cfg.post_hit_drop_steps is not None or cfg.bounce_dir_std_deg > 0.0
+    self._paddle_site_id = self._entity.find_sites(cfg.paddle_site)[0][0] if self._detect_hits else 0
     self._ramp = self._processed_actions.clone()
     self._max_speed = None
     if cfg.max_target_speed_rad_s is not None:
@@ -185,6 +192,32 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       target = torch.clamp(target, min=self._clip[:, :, 0], max=self._clip[:, :, 1])
     return target
 
+  def _scatter_bounce(self, ball, env_ids: torch.Tensor) -> None:
+    """Turn the ball velocity of ``env_ids`` by a random angle, keeping its speed.
+
+    Reads / writes the free joint's linear qvel (world frame) directly: the
+    ``root_link_*_vel_w`` properties come from ``cvel``, which lags qvel until the
+    next forward pass. The angular velocity (spin) is left unchanged.
+    """
+    qvel = ball.data.data.qvel
+    lin_adr = ball.data.indexing.free_joint_v_adr[:3]
+    v = qvel[env_ids][:, lin_adr]
+    speed = torch.norm(v, dim=-1, keepdim=True).clamp(min=1e-6)
+    u = v / speed
+    # Two unit vectors perpendicular to u (helper axis: world x if u is near z).
+    helper = torch.zeros_like(u)
+    helper[:, 2] = 1.0
+    near_z = u[:, 2].abs() > 0.9
+    helper[near_z] = torch.tensor([1.0, 0.0, 0.0], device=u.device, dtype=u.dtype)
+    e1 = torch.nn.functional.normalize(torch.cross(u, helper, dim=-1), dim=-1)
+    e2 = torch.cross(u, e1, dim=-1)
+    k = env_ids.shape[0]
+    tilt = torch.deg2rad(torch.randn(k, 1, device=u.device).abs() * self.cfg.bounce_dir_std_deg)
+    phi = torch.rand(k, 1, device=u.device) * (2.0 * torch.pi)
+    d = torch.cos(phi) * e1 + torch.sin(phi) * e2
+    new_v = speed * (torch.cos(tilt) * u + torch.sin(tilt) * d)
+    qvel[env_ids.unsqueeze(-1), lin_adr.unsqueeze(0)] = new_v
+
   def process_actions(self, actions: torch.Tensor) -> None:
     # Target that the motors hold right now (set during the previous step).
     applied_target = self._processed_actions.clone()
@@ -206,18 +239,23 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       self._dropped_last = dropped
     elif self.cfg.frame_drop_prob > 0.0:
       dropped = torch.rand(n, device=dev) < self.cfg.frame_drop_prob
-    if self.cfg.post_hit_drop_steps is not None:
+    hit = None
+    if self._detect_hits:
       ball = self._env.scene[self.cfg.ball_name]
       vz = ball.data.root_link_lin_vel_w[:, 2]
       paddle = self._entity.data.site_pos_w[:, self._paddle_site_id]
       near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
       hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
+      self._last_ball_vz = vz.clone()
+      if self.cfg.bounce_dir_std_deg > 0.0 and bool(hit.any()):
+        self._scatter_bounce(ball, hit.nonzero(as_tuple=True)[0])
+    if self.cfg.post_hit_drop_steps is not None:
+      assert hit is not None
       lo, hi = self.cfg.post_hit_drop_steps
       n_new = torch.randint(lo, hi + 1, (n,), device=dev)
       self._post_hit_left = torch.where(hit, n_new, self._post_hit_left)
       blind = self._post_hit_left > 0
       self._post_hit_left = torch.clamp(self._post_hit_left - 1, min=0)
-      self._last_ball_vz = vz.clone()
       dropped = blind if dropped is None else (dropped | blind)
     if dropped is not None:
       self._raw_actions[dropped] = applied_raw[dropped]

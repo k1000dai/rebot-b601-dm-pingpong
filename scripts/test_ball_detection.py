@@ -16,6 +16,11 @@ Usage:
       --extrinsics configs/extrinsics.yaml
   # without extrinsics: detection and camera-frame 3D only (the parabola fit
   # needs the world frame to know where "down" is)
+
+  # recording of a real run (run_real.py --record): also draw the joints and the
+  # policy output of that run under each frame (from frame_log.npz)
+  uv run python scripts/test_ball_detection.py --bag logs/real/<run>/camera.db3 \
+      --extrinsics configs/extrinsics.yaml --run-log logs/real/<run>
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from rebot_pingpong_real.calibration.extrinsics import Extrinsics
 from rebot_pingpong_real.config import load_config
 from rebot_pingpong_real.perception.camera import RealSenseCamera
 from rebot_pingpong_real.perception.pipeline import PerceptionPipeline
+from rebot_pingpong_real.perception.run_log_overlay import RunLogOverlay
 from rebot_pingpong_real.perception.visualize import OverlayRenderer
 
 
@@ -51,6 +57,12 @@ def main() -> None:
                   help="Playback speed of the mp4 (90 = real time, 30 = 3x slow motion)")
   ap.add_argument("--depth-max", type=float, default=2.0, help="Depth color range max [m]")
   ap.add_argument("--threshold", type=int, default=None, help="Override detector.brightness_threshold")
+  ap.add_argument("--run-log", type=Path, default=None,
+                  help="frame_log.npz (or its folder) of the run_real.py run that recorded the bag: "
+                       "draw joint angles and policy output under each frame")
+  ap.add_argument("--sync", choices=["auto", "frame", "time"], default="auto",
+                  help="How to match frames to log rows: frame_number (main camera) or capture "
+                       "time (second camera). auto: time if the bag name contains 'aux'")
   args = ap.parse_args()
 
   cfg = load_config(args.config)
@@ -73,6 +85,11 @@ def main() -> None:
   pipe.build_background(bg)
   pipe.detector.debug_masks = True  # Foreground panel in the video (adds ~0.5 ms).
   renderer = OverlayRenderer(cfg.detector.min_range_m, args.depth_max)
+  run_log = None
+  if args.run_log is not None:
+    sync = args.sync if args.sync != "auto" else ("time" if "aux" in args.bag.name else "frame")
+    run_log = RunLogOverlay(args.run_log, sync=sync, frame_period_s=1.0 / cfg.camera.fps)
+    print(f"[test] run log: {run_log.path} ({len(run_log)} rows, {run_log.n_joints} joints, sync by {sync})")
 
   video_path = out.with_suffix(".mp4")
   writer = None
@@ -106,6 +123,8 @@ def main() -> None:
       n_anomaly += int(st.anomaly_event)
 
       img = renderer.render(res, pipe.detector.debug)
+      if run_log is not None:
+        img = np.vstack([img, run_log.render(frame.frame_number, frame.t_capture, img.shape[1])])
       if writer is None:
         h, w = img.shape[:2]
         writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), args.video_fps, (w, h))
@@ -185,6 +204,8 @@ def main() -> None:
     json.dump(summary, f, indent=2)
 
   print(json.dumps(summary, indent=2))
+  if run_log is not None:
+    print(f"[test] {run_log.summary()}")
   print(f"[test] video   : {video_path}  ({args.video_fps:g} fps; recording is {cfg.camera.fps} fps)")
   print(f"[test] frames  : {out}_frames.csv")
   print(f"[test] summary : {out}_summary.json")

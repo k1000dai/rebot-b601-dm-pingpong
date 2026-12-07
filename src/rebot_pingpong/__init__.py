@@ -26,7 +26,7 @@ def _wrist_rl_cfg():
   return cfg
 
 
-# Wrist-only bouncing (joint1-3 fixed at HOME); same observation / action layout.
+# Wrist-only bouncing (joint1-2 fixed at HOME); same observation / action layout.
 register_mjlab_task(
   task_id="Mjlab-PingPong-Bounce-Wrist-Rebot-B601-DM",
   env_cfg=rebot_b601_dm_pingpong_wrist_env_cfg(play=False),

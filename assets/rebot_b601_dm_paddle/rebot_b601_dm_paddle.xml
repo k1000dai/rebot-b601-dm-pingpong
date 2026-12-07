@@ -256,6 +256,15 @@
                     <!-- Table tennis paddle rigidly clamped between TT fingers A & B (left/right sides of handle).
                          Handle butt sits flush at carriage front (x = -0.065), blade extends along +X.
                          At joint6 = 0, the gripper rail is horizontal and the red face (+Z) points straight up. -->
+                    <!-- Nominal striking surface center: where paddle_center is when the paddle
+                         sits exactly as designed (= paddle_link pos + paddle_center pos). Fixed to
+                         the gripper, so it does not follow a randomized paddle mount (paddle_link
+                         body_quat). The policy observes the paddle through this site, as the real
+                         runner computes it from the joint angles with the nominal model. -->
+                    <site name="nominal_paddle_center" group="4" type="cylinder"
+                          pos="0.1155 0 0.005" size="0.015 0.001"
+                          rgba="0.85 0.15 0.80 0.30"/>
+
                     <body name="paddle_link" pos="-0.080 0 0">
                       <geom name="paddle_blade_wood_visual" class="visual"
                             mesh="paddle_blade_wood_vis" material="paddle_wood_mat"/>

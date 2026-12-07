@@ -44,18 +44,27 @@ def rebot_b601_dm_pingpong_wrist_env_cfg(play: bool = False) -> ManagerBasedRlEn
   return cfg
 
 
+# Joints the DR task moves: joint3 (elbow) on top of the wrist; joint1-2 stay at HOME.
+DR_MOVING_JOINTS: tuple[str, ...] = ("joint3", *WRIST_JOINTS)
+
+
 def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-  """Wrist-only bouncing, robust to what broke the first real run (2026-12-06).
+  """Wrist (+ joint3) bouncing, robust to what broke the first real run (2026-12-06).
 
   On the real arm the wrist policy saw a valid ball in only ~1/3 of the frames, so it
   ran at an irregular ~30 Hz holding its last (large) target; it also first saw the
   ball only 7 cm above the paddle, already falling at 1.5 m/s. Training changes:
 
-  - Frame drops: each episode draws a drop rate in [0, 0.5], drops come in bursts
+  - joint3 moves too (action scale 0.5 as in the base task, target clipped to
+    HOME +-0.8 rad like the wrist); only joint1-2 stay fixed at HOME.
+
+  - Frame drops: each episode draws a drop rate in [0.1, 0.3], drops come in bursts
     (P(drop | drop) = 0.5, mean burst 2 frames). The policy keeps the last target
     and sees the held action, as on the robot.
-  - Right after each hit the policy is blind for 2..10 steps (ball lost while it
+  - Right after each hit the policy is blind for 3..5 steps (ball lost while it
     merges with the paddle), on top of the random drops.
+  - Bounce direction: right after each hit the ball velocity is turned by a random
+    angle |N(0, 5 deg)| toward a random azimuth (speed kept).
   - Ball start: a bit lower and faster than the base task (15..35 cm above the
     paddle, vz -1.0..+0.5 m/s, +-8 cm horizontally). Starts as late as on the real
     run (7 cm above at -1.5 m/s) cut the original wrist policy's episodes from 275
@@ -69,11 +78,22 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
   """
   cfg = rebot_b601_dm_pingpong_wrist_env_cfg(play=play)
   act = cfg.actions["joint_pos"]
+  act.scale = {
+    name: (scale if name in DR_MOVING_JOINTS else 0.0)
+    for name, scale in REBOT_B601_DM_ACTION_SCALE.items()
+  }
+  home = cfg.scene.entities["robot"].init_state.joint_pos
+  act.clip = {
+    name: (home[name] - WRIST_TARGET_HALF_RANGE_RAD, home[name] + WRIST_TARGET_HALF_RANGE_RAD)
+    for name in DR_MOVING_JOINTS
+  }
   if not play:
-    act.frame_drop_rate_range = (0.0, 0.5)
+    act.frame_drop_rate_range = (0.1, 0.3)
     act.frame_drop_burst_stay = 0.5
     # The camera loses the ball right after each hit (it merges with the paddle).
-    act.post_hit_drop_steps = (2, 10)  # 22..111 ms at 90 Hz
+    act.post_hit_drop_steps = (3, 5)  # 33..56 ms at 90 Hz
+    # Bounce direction scatter: velocity turned by |N(0, 5 deg)| after each hit.
+    act.bounce_dir_std_deg = 5.0
     ball = cfg.observations["actor"].terms["ball_state_camera"].params
     ball.update(
       latency_range=(0.010, 0.040), pos_bias_std=0.03, pos_noise_std=0.03, vel_noise_std=0.3
@@ -109,17 +129,24 @@ def rebot_b601_dm_pingpong_wrist_slow_env_cfg(play: bool = False) -> ManagerBase
   - action scale 0.5 -> 0.25 and target range HOME +-0.8 -> +-0.5 rad;
   - target speed <= 8 rad/s (CameraTriggeredJointPositionActionCfg.max_target_speed_rad_s,
     applied with the time since the last applied command, like the motor process).
+  These limits are for joint4-6 only; joint3 moves as in the DR task (scale 0.5,
+  HOME +-0.8 rad, no speed cap).
   Fine-tune from the wrist DR policy.
   """
   cfg = rebot_b601_dm_pingpong_wrist_dr_env_cfg(play=play)
   act = cfg.actions["joint_pos"]
+  # Slow limits apply to the wrist only; joint3 keeps the DR task's scale and clip.
   act.scale = {
-    name: (WRIST_SLOW_ACTION_SCALE if name in WRIST_JOINTS else 0.0) for name in act.scale
+    name: (WRIST_SLOW_ACTION_SCALE if name in WRIST_JOINTS else scale)
+    for name, scale in act.scale.items()
   }
   home = cfg.scene.entities["robot"].init_state.joint_pos
   act.clip = {
-    name: (home[name] - WRIST_SLOW_TARGET_HALF_RANGE_RAD, home[name] + WRIST_SLOW_TARGET_HALF_RANGE_RAD)
-    for name in WRIST_JOINTS
+    **act.clip,
+    **{
+      name: (home[name] - WRIST_SLOW_TARGET_HALF_RANGE_RAD, home[name] + WRIST_SLOW_TARGET_HALF_RANGE_RAD)
+      for name in WRIST_JOINTS
+    },
   }
   act.max_target_speed_rad_s = {name: WRIST_SLOW_MAX_TARGET_SPEED_RAD_S for name in WRIST_JOINTS}
   return cfg

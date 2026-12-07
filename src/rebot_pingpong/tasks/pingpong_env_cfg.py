@@ -35,10 +35,21 @@ from rebot_pingpong.robots.rebot_b601_dm_constants import (
 )
 from rebot_pingpong.tasks import mdp as pingpong_mdp
 
+PADDLE_MOUNT_TILT_STD_DEG: float = 5.0
+"""Per-episode tilt of the paddle in the gripper [deg, std per axis]. The paddle
+(body paddle_link) is turned about the handle end around its x (handle) and y
+(across the blade) axes, each ~ N(0, std); not about the face normal. Training only."""
+
 
 def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   """Create the mjlab RL environment configuration for reBot B601-DM ping-pong bouncing."""
+  # True striking surface center (follows a randomized paddle mount): rewards,
+  # contact / hit detection and the critic.
   paddle_site_cfg = SceneEntityCfg("robot", site_names=("paddle_center",))
+  # Nominal one (fixed to the gripper): the actor observes the paddle like the real
+  # runner, which computes it from the joint angles with the nominal model and so
+  # cannot see how the paddle actually sits in the gripper.
+  nominal_paddle_site_cfg = SceneEntityCfg("robot", site_names=("nominal_paddle_center",))
 
   actor_terms = {
     "joint_pos": ObservationTermCfg(
@@ -63,7 +74,7 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       func=pingpong_mdp.ball_state_camera,
       params={
         "ball_name": "ball",
-        "asset_cfg": paddle_site_cfg,
+        "asset_cfg": nominal_paddle_site_cfg,
         "latency_range": (0.010, 0.030),
         "pos_bias_std": 0.0 if play else 0.02,
         "pos_noise_std": 0.0 if play else 0.02,
@@ -74,15 +85,15 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     ),
     "paddle_pos": ObservationTermCfg(
       func=pingpong_mdp.paddle_pos_base,
-      params={"asset_cfg": paddle_site_cfg},
+      params={"asset_cfg": nominal_paddle_site_cfg},
     ),
     "paddle_normal": ObservationTermCfg(
       func=pingpong_mdp.paddle_normal_base,
-      params={"asset_cfg": paddle_site_cfg},
+      params={"asset_cfg": nominal_paddle_site_cfg},
     ),
     "paddle_lin_vel": ObservationTermCfg(
       func=pingpong_mdp.paddle_lin_vel_base,
-      params={"asset_cfg": paddle_site_cfg},
+      params={"asset_cfg": nominal_paddle_site_cfg},
     ),
     # The action actually sent to the motors (held one after a dropped frame).
     "actions": ObservationTermCfg(
@@ -95,6 +106,13 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   critic_terms = {
     name: term for name, term in actor_terms.items() if name != "ball_state_camera"
   }
+  # The critic sees the true paddle (randomized mount included).
+  for name, func in (
+    ("paddle_pos", pingpong_mdp.paddle_pos_base),
+    ("paddle_normal", pingpong_mdp.paddle_normal_base),
+    ("paddle_lin_vel", pingpong_mdp.paddle_lin_vel_base),
+  ):
+    critic_terms[name] = ObservationTermCfg(func=func, params={"asset_cfg": paddle_site_cfg})
   critic_terms["ball_pos_rel_paddle"] = ObservationTermCfg(
     func=pingpong_mdp.ball_pos_rel_paddle,
     params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
@@ -346,6 +364,17 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     decimation=DECIMATION,  # 360 Hz physics / 4 = 90 Hz policy control
     episode_length_s=15.0,
   )
+
+  if not play:
+    # Paddle tilted in the gripper, drawn per episode.
+    cfg.events["paddle_mount"] = EventTermCfg(
+      func=pingpong_mdp.randomize_paddle_mount,
+      mode="reset",
+      params={
+        "tilt_std_deg": PADDLE_MOUNT_TILT_STD_DEG,
+        "asset_cfg": SceneEntityCfg("robot", body_names=("paddle_link",)),
+      },
+    )
 
   if play:
     cfg.episode_length_s = int(1e9)

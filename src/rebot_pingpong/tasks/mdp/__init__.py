@@ -5,6 +5,7 @@ from rebot_pingpong.tasks.mdp.actions import (
 from rebot_pingpong.tasks.mdp.events import (
   randomize_air_density,
   randomize_ball_restitution,
+  randomize_paddle_mount,
   reset_ball_above_paddle,
 )
 from rebot_pingpong.tasks.mdp.observations import (
@@ -48,5 +49,6 @@ __all__ = [
   "paddle_upright_reward",
   "randomize_air_density",
   "randomize_ball_restitution",
+  "randomize_paddle_mount",
   "reset_ball_above_paddle",
 ]

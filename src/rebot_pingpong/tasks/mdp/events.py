@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
 import warp as wp
 
 from mjlab.entity import Entity
-from mjlab.managers.event_manager import requires_model_fields
+from mjlab.envs.mdp import dr as mjlab_dr
+from mjlab.managers.event_manager import RecomputeLevel, requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 if TYPE_CHECKING:
@@ -142,3 +144,41 @@ def randomize_ball_restitution(
     for gid in geom_ids.tolist():
       solref[env_ids, gid, 0] = -stiffness
       solref[env_ids, gid, 1] = -damping
+
+
+def _sample_gaussian_mean_std(
+  mean: torch.Tensor, std: torch.Tensor, shape: tuple[int, ...], device: str
+) -> torch.Tensor:
+  return mean + std * torch.randn(shape, device=device)
+
+
+# mjlab's built-in "gaussian" ignores ``shape`` when mean / std are tensors (as the DR
+# functions pass them) and returns a single value, so body_quat fails with it.
+_GAUSSIAN_MEAN_STD = mjlab_dr.Distribution(name="gaussian_mean_std", sample=_sample_gaussian_mean_std)
+
+
+@requires_model_fields("body_quat", recompute=RecomputeLevel.set_const_0)
+def randomize_paddle_mount(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  tilt_std_deg: float,
+  asset_cfg: SceneEntityCfg,
+) -> None:
+  """Tilt the paddle in the gripper: rotate body ``asset_cfg`` (paddle_link) about its
+  origin (the handle end) by roll, pitch ~ N(0, ``tilt_std_deg``) each (about the
+  handle axis x and across the blade y; no turn about the face normal z).
+
+  The rotation is composed with the body's default orientation, so it does not
+  accumulate over resets. Sites on the paddle (paddle_center) follow; sites on the
+  gripper (nominal_paddle_center) do not.
+  """
+  std = math.radians(tilt_std_deg)
+  mjlab_dr.body_quat(
+    env,
+    env_ids,
+    roll_range=(0.0, std),  # (mean, std) for this distribution
+    pitch_range=(0.0, std),
+    yaw_range=(0.0, 0.0),
+    distribution=_GAUSSIAN_MEAN_STD,
+    asset_cfg=asset_cfg,
+  )
