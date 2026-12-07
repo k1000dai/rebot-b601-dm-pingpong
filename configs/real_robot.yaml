@@ -52,7 +52,7 @@ estimator:                   # M4：放物線フィットとヒット検出（§
   gravity: 9.80
   n_max: 15                  # フィットに使う点の数（B-4 で決める）
   n_min: 3                   # 区間の点がこれ未満なら valid=0（重力既知なので2点で位置・速度が決まる。速度誤差は約0.38 m/s）
-  outlier_mahalanobis: 3.0
+  outlier_mahalanobis: 4.0
   model_sigma_m: 0.003
   max_speed_m_s: 8.0
   hit_confirm_count: 2

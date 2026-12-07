@@ -12,6 +12,8 @@ Layout (for a W x H camera image):
 Overlay on the mono image:
   green circle   accepted ball, state valid
   yellow circle  accepted ball, state not valid yet (few points, pending outlier...)
+  text "gate"    outlier test of this frame: Mahalanobis d [sigma] and residual r
+                 (observation - fit prediction, world frame, mm)
   orange circle  blob found but rejected in 3D (depth vs size mismatch)
   gray contour   other candidates; dark red contour = rejected blobs
   blue cross     position predicted by the fit (gating)
@@ -107,6 +109,14 @@ class OverlayRenderer:
       p, v = st.pos, st.vel
       lines.append(f"fit pos = [{p[0]:+.3f} {p[1]:+.3f} {p[2]:+.3f}] m")
       lines.append(f"fit vel = [{v[0]:+.2f} {v[1]:+.2f} {v[2]:+.2f}] m/s")
+    if not np.isnan(st.gate_d):
+      r = st.gate_r * 1e3
+      lines.append(
+        f"gate d={st.gate_d:.2f}sig  r=[{r[0]:+.1f} {r[1]:+.1f} {r[2]:+.1f}] mm "
+        f"|r|={np.linalg.norm(r):.1f}mm"
+      )
+    elif not np.isnan(st.gate_speed):
+      lines.append(f"gate (no fit yet) speed={st.gate_speed:.2f} m/s")
     lines.append(
       f"valid={int(st.valid)} seg={st.segment_id} n={st.n_obs} {st.status}"
     )

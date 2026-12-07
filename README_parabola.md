@@ -78,6 +78,27 @@ $$
 = Z \begin{bmatrix} a \\ b \\ 1 \end{bmatrix},\qquad a = \frac{u-c_x}{f_x},\ b = \frac{v-c_y}{f_y}
 $$
 
+記号の意味（カメラの**内部パラメータ**。D435 から読み出す値で、コードでは [types.py](src/rebot_pingpong_real/perception/types.py) の `Intrinsics`）：
+
+| 記号 | コード上の名前 | 意味 | 単位 |
+|---|---|---|---|
+| $u, v$ | `det.u`, `det.v` | ボールの中心が写った画素の位置（$u$ = 横、右向き正 / $v$ = 縦、下向き正）。画像の左上が $(0, 0)$ | px |
+| $c_x, c_y$ | `ppx`, `ppy` | **主点**（principal point）：レンズの光軸（カメラの真正面の方向）が画像と交わる画素の位置。ほぼ画像の中心（848×480 なら約 (424, 240)）だが、製造誤差で少しずれるのでカメラごとに値が違う | px |
+| $f_x, f_y$ | `fx`, `fy` | **焦点距離**をピクセル単位で表したもの。「カメラから 1 m 先で横に 1 m ずれた点は、画像上で $f_x$ px ずれて写る」という換算係数。848×480 で約 425 px | px |
+| $Z$ | `z_depth` など | カメラから点までの**奥行き**（光軸方向の距離。斜めの直線距離ではない） | m |
+
+式の意味：ピンホールカメラでは、奥行き $Z$ にある点 $(X, Y, Z)$ は画像上で
+
+$$
+u = f_x \frac{X}{Z} + c_x,\qquad v = f_y \frac{Y}{Z} + c_y
+$$
+
+に写ります（**投影**。遠いものほど $1/Z$ で小さく、中心寄りに写る）。これを $X, Y$ について解いたのが上の式（**逆投影**）です。
+$u - c_x$ は「主点から横に何 px ずれているか」で、それを $f_x$ で割った $a$ は**視線の傾き**（奥行き 1 m あたり横に何 m ずれるか）です。
+画素の位置だけでは「どの方向に見えるか」しか分からず、奥行き $Z$ があって初めて 3D の点が決まります。
+
+カメラ座標の向きは、$x$ = 画像の右、$y$ = 画像の下、$z$ = カメラの正面（奥）です。
+
 - 深度カメラが測るのはボールの**表面**なので、視線方向に半径 $D/2$ だけ奥へずらして中心にします。
 - 見かけの直径 $d_\text{px}$ からも距離が分かります：$Z_\text{size} = f D / d_\text{px}$。
   深度と $Z_\text{size}$ が食い違いすぎたら、その観測は捨てます（`depth_size_mismatch`）。
@@ -91,22 +112,139 @@ $$
 
 ### 2.2 共分散（どの方向にどれだけ不確かか）
 
-ステレオ深度の誤差は距離の2乗で増えます（$B$ = 基線長 5 cm、$\sigma_d$ = 視差の誤差 0.08 px）。
+結論の式を先に書き、そのあと導出します。コードは [localizer.py](src/rebot_pingpong_real/perception/localizer.py) の `localize` と `_covariance` です。
 
 $$
-\sigma_Z = \frac{Z^2 \sigma_d}{f_x B} + \sigma_\text{floor}
+\sigma_Z = \frac{Z^2 \sigma_\delta}{f_x B} + \sigma_\text{floor}
 $$
 
-深度の誤差は**視線方向** $\mathbf j = [a, b, 1]^\top$ に点を動かし、重心（画素位置）の誤差 $\sigma_\text{px}$ は横方向に動かします。
-
 $$
-\Sigma_\text{cam} = \sigma_Z^2\, \mathbf j \mathbf j^\top + \operatorname{diag}\!\left(\Big(\tfrac{\sigma_\text{px} Z}{f_x}\Big)^2,\ \Big(\tfrac{\sigma_\text{px} Z}{f_y}\Big)^2,\ 0\right),
+\Sigma_\text{cam} = \sigma_Z^2\, \mathbf j \mathbf j^\top + \operatorname{diag}\!\left(\Big(\tfrac{\sigma_\text{px} Z}{f_x}\Big)^2,\ \Big(\tfrac{\sigma_\text{px} Z}{f_y}\Big)^2,\ 0\right),\quad \mathbf j = \begin{bmatrix} a \\ b \\ 1\end{bmatrix},
 \qquad
 \Sigma_\text{world} = R\, \Sigma_\text{cam} R^\top
 $$
 
-つまり共分散は「**奥行き方向に細長い楕円体**」です。カメラから遠いほど大きくなります。
-この $\Sigma_i$ が、各観測 $i$ の信頼度としてフィットに使われます。
+| 記号 | 設定名（`localizer:`） | 値 | 意味 |
+|---|---|---|---|
+| $B$ | `stereo_baseline_m` | 0.050 m | 基線長：D435 の左右2つのカメラの間隔 |
+| $\sigma_\delta$ | `disparity_sigma_px` | 0.08 px | 視差（後述）の測定誤差 |
+| $\sigma_\text{floor}$ | `depth_sigma_floor_m` | 0.002 m | 深度誤差の下限（近くても最低これだけは誤差がある、という床） |
+| $\sigma_\text{px}$ | `pixel_sigma` | 0.5 px | ボール中心の画素位置 $(u, v)$ の誤差 |
+
+#### 準備：誤差の伝わり方（誤差伝播）
+
+この節の式は、全部次の1つの考え方から出てきます。
+
+ある量 $y$ が測定値 $x$ の関数 $y = g(x)$ で、$x$ に小さな誤差 $\delta x$ が乗ったとします。テイラー展開の1次までで
+
+$$
+\delta y \approx g'(x)\,\delta x \quad\Rightarrow\quad \sigma_y = |g'(x)|\,\sigma_x
+$$
+
+となります。「$x$ が少しずれたとき $y$ がどれだけずれるか」の比（微分）を、誤差の大きさに掛けるだけです。
+
+入力も出力もベクトルのとき（$\mathbf y = \mathbf g(\mathbf x)$）は、微分がヤコビ行列 $J = \partial \mathbf g / \partial \mathbf x$ になり、$\delta\mathbf y \approx J\,\delta\mathbf x$ です。共分散の定義 $\Sigma = E[\delta\mathbf y\,\delta\mathbf y^\top]$ に代入すると
+
+$$
+\Sigma_y = E\big[J\,\delta\mathbf x\,\delta\mathbf x^\top J^\top\big] = J\,\Sigma_x\,J^\top
+$$
+
+が得られます。これが**共分散の誤差伝播の公式**です。
+
+#### ① 深度の誤差 $\sigma_Z$ の導出
+
+D435 は**ステレオカメラ**です。左右に $B$ = 5 cm 離れた2つのカメラで同じ点を見ると、写る位置が横に少しずれます。このずれ（画素数）を**視差** $\delta$ と呼びます。相似な三角形から
+
+$$
+\delta = \frac{f_x B}{Z} \qquad\Longleftrightarrow\qquad Z = \frac{f_x B}{\delta}
+$$
+
+という関係があります（近いものほど大きくずれる。指を目の前に立てて片目ずつ閉じると大きく動き、遠くの景色はほとんど動かないのと同じです）。
+
+カメラは $\delta$ を測って $Z$ を計算しているので、誤差は $\delta$ の測定誤差 $\sigma_\delta$ から来ます。準備の公式を使うと
+
+$$
+\frac{\partial Z}{\partial \delta} = -\frac{f_x B}{\delta^2} = -\frac{f_x B}{(f_x B / Z)^2} = -\frac{Z^2}{f_x B}
+\qquad\Rightarrow\qquad
+\sigma_Z = \frac{Z^2}{f_x B}\,\sigma_\delta
+$$
+
+これが**深度の誤差が距離の2乗で増える**理由です。遠いと視差 $\delta$ 自体が小さくなり、同じ 0.08 px の測定誤差でも距離に直すと大きく効きます。
+
+- 例：$Z$ = 0.75 m、$f_x$ ≈ 425 px なら視差は約 28 px で、$\sigma_Z$ ≈ 0.5625 × 0.08 / 21.25 ≈ **2.1 mm**。
+- これに $\sigma_\text{floor}$ = 2 mm を足して約 **4.1 mm** です。床は、近距離で式が非現実的に小さな誤差を出さないようにするための値です（キャリブレーション誤差やボール表面の質感など、式に入っていない誤差の分）。
+  本来、独立な誤差は $\sqrt{a^2 + b^2}$ で合成しますが、ここでは単純な足し算にしています。足し算の方が大きくなるので、**安全側（誤差を大きめに見積もる側）の簡略化**です。
+
+**深度が取れず、見かけの大きさで距離を出す場合**（`source = "size"`）も考え方は同じです。$Z = fD/d_\text{px}$ を直径 $d_\text{px}$ で微分して
+
+$$
+\sigma_Z = \left|\frac{\partial Z}{\partial d_\text{px}}\right|\sigma_{d} = \frac{fD}{d_\text{px}^2}\,\sigma_d = Z\,\frac{\sigma_d}{d_\text{px}}
+$$
+
+（$\sigma_d$ = `diameter_sigma_px` = 3 px）。0.75 m（直径 約 23 px）で約 **10 cm** になり、深度の約 25 倍の誤差です。この観測はフィットでの重みがとても小さくなります。
+
+#### ② カメラ座標での共分散 $\Sigma_\text{cam}$ の導出
+
+§2.1 の逆投影を、誤差の入る3つの測定値 $(u, v, Z)$ の関数として書きます。
+
+$$
+\mathbf p_\text{cam}(u, v, Z) = \begin{bmatrix} (u - c_x) Z / f_x \\ (v - c_y) Z / f_y \\ Z \end{bmatrix}
+$$
+
+各測定値で偏微分して、ヤコビ行列 $J$（3×3）を作ります。
+
+$$
+J = \begin{bmatrix} \dfrac{\partial \mathbf p}{\partial u} & \dfrac{\partial \mathbf p}{\partial v} & \dfrac{\partial \mathbf p}{\partial Z} \end{bmatrix}
+= \begin{bmatrix} Z/f_x & 0 & a \\ 0 & Z/f_y & b \\ 0 & 0 & 1 \end{bmatrix}
+\qquad (a = \tfrac{u-c_x}{f_x},\ b = \tfrac{v-c_y}{f_y})
+$$
+
+各列の意味：
+- $\partial\mathbf p/\partial u = [Z/f_x,\ 0,\ 0]^\top$：画素が横に 1 px ずれると、点は横（$x$ 方向）に $Z/f_x$ m ずれる。遠いほど 1 px の重みが大きい。
+- $\partial\mathbf p/\partial v = [0,\ Z/f_y,\ 0]^\top$：縦も同じ。
+- $\partial\mathbf p/\partial Z = [a,\ b,\ 1]^\top = \mathbf j$：奥行きがずれると、点は**視線の方向**に沿ってずれる（$x, y$ も $Z$ に比例しているため）。
+
+3つの測定誤差は互いに独立とみなして、入力の共分散を対角行列にします。
+
+$$
+\Sigma_{(u,v,Z)} = \operatorname{diag}(\sigma_\text{px}^2,\ \sigma_\text{px}^2,\ \sigma_Z^2)
+$$
+
+誤差伝播の公式 $\Sigma_\text{cam} = J\,\Sigma_{(u,v,Z)}\,J^\top$ に入れます。対角行列を挟んだ積は「各列 × その分散 × その列の転置」の和に分解できるので
+
+$$
+\Sigma_\text{cam}
+= \sigma_\text{px}^2 \frac{\partial \mathbf p}{\partial u}\frac{\partial \mathbf p}{\partial u}^{\!\top}
++ \sigma_\text{px}^2 \frac{\partial \mathbf p}{\partial v}\frac{\partial \mathbf p}{\partial v}^{\!\top}
++ \sigma_Z^2\, \mathbf j\,\mathbf j^\top
+= \operatorname{diag}\!\left(\Big(\tfrac{\sigma_\text{px} Z}{f_x}\Big)^2,\ \Big(\tfrac{\sigma_\text{px} Z}{f_y}\Big)^2,\ 0\right) + \sigma_Z^2\, \mathbf j\,\mathbf j^\top
+$$
+
+となり、冒頭の式が出てきます。コードの `sigma_z**2 * np.outer(j, j) + np.diag([s_lat_x**2, s_lat_y**2, 0.0])` はこの式そのままです。
+
+数字で見ると（$Z$ = 0.75 m）：
+
+| 方向 | 標準偏差 |
+|---|---|
+| 視線方向（奥行き） | $\sigma_Z$ ≈ 4.1 mm |
+| 横・縦 | $\sigma_\text{px} Z / f$ ≈ 0.5 × 0.75 / 425 ≈ 0.9 mm |
+
+つまり共分散は「**視線方向に細長い楕円体**」（先端をカメラに向けたラグビーボールのような形）です。カメラから遠いほど全体が大きくなり、特に奥行き方向が $Z^2$ で伸びます。
+
+> 細かい注意：表面から中心へ半径分ずらす処理（§2.1）や、深度を複数画素の中央値で取っていることは、この共分散には入れていません。どちらも影響は小さいか、誤差を減らす方向なので、見積もりとしては大きめ（安全側）になります。
+
+#### ③ ロボット座標への変換 $\Sigma_\text{world}$
+
+$\mathbf p_\text{world} = R\,\mathbf p_\text{cam} + \mathbf t$ は線形なので、誤差は $\delta\mathbf p_\text{world} = R\,\delta\mathbf p_\text{cam}$ です（平行移動 $\mathbf t$ は誤差に関係しない）。ヤコビ行列が $R$ なので、誤差伝播の公式から
+
+$$
+\Sigma_\text{world} = R\,\Sigma_\text{cam}\,R^\top
+$$
+
+楕円体の形と大きさは変わらず、**向きだけがロボット座標に回転**します。カメラが斜め上から見下ろしていれば、ロボット座標では「斜めに傾いた細長い楕円体」になります。
+（外部パラメータ $R, \mathbf t$ 自体のキャリブレーション誤差はここに入っていません。それは全観測に共通の一定のずれになり、シミュレーションでは `pos_bias_std` として別に扱っています。）
+
+この $\Sigma_\text{world}$ が §3 の $\Sigma_i$ で、各観測の信頼度としてフィットに使われます。奥行き方向に不確かな観測は、フィットでもその方向に「緩く」効きます。
 
 > **ここまでが「生の観測」です。** `BallObservation(t, p_world, cov_world)` には速度は入っていません。
 

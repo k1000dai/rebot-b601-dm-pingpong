@@ -77,6 +77,8 @@ class BallStateEstimator:
     self._last_accept_t: float | None = None
     self._invalid_until = -np.inf
     self._last_state: BallState | None = None
+    self._gate: tuple[float, np.ndarray, float] | None = None
+    """(d, r, speed) of the outlier test in the current frame, for logs / overlay."""
 
   # ------------------------------------------------------------------ public
 
@@ -95,6 +97,7 @@ class BallStateEstimator:
     cfg = self.cfg
     t_prev = self._last_frame_t
     self._last_frame_t = t_frame
+    self._gate = None
     self._windows = [w for w in self._windows if w[1] > t_frame - 1.0]
 
     # Geometry: did the predicted ball pass near the racket since the last frame?
@@ -153,11 +156,14 @@ class BallStateEstimator:
       r = obs.p_world - p
       S = cov_p + obs.cov_world + np.eye(3) * cfg.model_sigma_m**2
       d2 = float(r @ np.linalg.solve(S, r))
+      self._gate = (float(np.sqrt(d2)), r, float("nan"))
       return d2 > cfg.outlier_mahalanobis**2
     if self._segment:
       last = self._segment[-1]
       dt = max(obs.t - last.t, 1e-4)
-      return float(np.linalg.norm(obs.p_world - last.p_world)) / dt > cfg.max_speed_m_s
+      speed = float(np.linalg.norm(obs.p_world - last.p_world)) / dt
+      self._gate = (float("nan"), np.full(3, np.nan), speed)
+      return speed > cfg.max_speed_m_s
     return False
 
   def _refit(self) -> None:
@@ -231,6 +237,12 @@ class BallStateEstimator:
       anomaly_event=anomaly,
       status=status,
     )
+    if self._gate is not None:
+      st.gate_d, st.gate_r, st.gate_speed = self._gate[0], self._gate[1].copy(), self._gate[2]
+      if not np.isnan(st.gate_d):
+        st.status += f" d={st.gate_d:.2f}"
+      elif not np.isnan(st.gate_speed):
+        st.status += f" v={st.gate_speed:.1f}m/s"
     if self._fit is not None:
       st.stamp_capture = self._fit.t0 if valid else t_frame
       st.pos = self._fit.theta[:3].copy()

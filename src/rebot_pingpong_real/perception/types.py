@@ -115,3 +115,11 @@ class BallState:
   """Consecutive outliers outside a hit window (edge hit, hand, false detection)."""
   status: str = ""
   """Why the state is (in)valid, for logs and the overlay."""
+  gate_d: float = float("nan")
+  """Outlier test of this frame's observation against the fit: Mahalanobis distance
+  sqrt(r^T S^-1 r) [sigma]. Outlier if > outlier_mahalanobis. NaN if not tested."""
+  gate_r: np.ndarray = field(default_factory=lambda: np.full(3, np.nan))
+  """Residual r = observation - fit prediction, world frame [m]. NaN if not tested."""
+  gate_speed: float = float("nan")
+  """Before the fit exists: speed from the previous point [m/s]. Outlier if
+  > max_speed_m_s. NaN if not tested."""
