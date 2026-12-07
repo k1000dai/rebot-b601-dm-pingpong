@@ -23,7 +23,7 @@
 #   STAGE2_ITER    additional iterations of each stage-2 run        default 3000
 #                  (a stage-2 run continues the iteration count: 3000 -> 6000)
 #   NUM_ENVS       parallel simulated environments                  default 2048
-#   GPU_IDS        GPU(s) passed to --gpu-ids                       default 0
+#   GPU_IDS        GPU(s) passed to --gpu-ids (Python list syntax)  default [0]
 #   EXPERIMENT     experiment name (logs/rsl_rl/<EXPERIMENT>/)      default rebot_b601_dm_pingpong_wrist_dr_grid
 #   GRID_ID        name of this grid (part of every run name)       default current date and time
 #   PLOT_INTERVAL  seconds between reward plot updates while training  default 600
@@ -44,7 +44,7 @@ TASK="Mjlab-PingPong-Bounce-Wrist-DR-Rebot-B601-DM"
 STAGE1_ITER="${STAGE1_ITER:-3000}"
 STAGE2_ITER="${STAGE2_ITER:-3000}"
 NUM_ENVS="${NUM_ENVS:-2048}"
-GPU_IDS="${GPU_IDS:-0}"
+GPU_IDS="${GPU_IDS:-[0]}"
 EXPERIMENT="${EXPERIMENT:-rebot_b601_dm_pingpong_wrist_dr_grid}"
 GRID_ID="${GRID_ID:-$(date +%Y%m%d-%H%M%S)}"
 PLOT_INTERVAL="${PLOT_INTERVAL:-600}"

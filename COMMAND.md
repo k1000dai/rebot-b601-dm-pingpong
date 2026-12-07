@@ -528,6 +528,11 @@ uv run train <タスク名> --env.scene.num-envs 2048
 uv run play <タスク名> --checkpoint-file logs/rsl_rl/<実験名>/<run>/model_<番号>.pt
 ```
 
+```bash
+uv run play <タスク名> --checkpoint-file logs/rsl_rl/<実験名>/<run>/model_<番号>.pt \
+    --video True --video-length 1350
+```
+
 ### 5-2. ランダム化と罰則の強さをコマンドラインで変える
 
 学習スクリプトは、環境の設定をそのままコマンドライン引数として受け付けます。そのため、コードを書き換えなくても次の値を変えられます。
