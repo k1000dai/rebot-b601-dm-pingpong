@@ -40,7 +40,7 @@ localizer:                   # M2：3D化（§4）
   disparity_sigma_px: 0.08
   stereo_baseline_m: 0.050
   depth_sigma_floor_m: 0.002
-  diameter_sigma_px: 1.0
+  diameter_sigma_px: 3.0      # 見かけの直径の誤差[px]。深度と大きさの距離照合の許容幅を決める（0.75 m で直径比 〜1.33 倍まで通す。小さい側は M1 の size_ratio_range 0.6 が実質の下限）
   depth_size_max_sigma: 3.0
   depth_size_abs_tol_m: 0.02
   allow_size_only: true
@@ -51,7 +51,7 @@ localizer:                   # M2：3D化（§4）
 estimator:                   # M4：放物線フィットとヒット検出（§5）
   gravity: 9.80
   n_max: 15                  # フィットに使う点の数（B-4 で決める）
-  n_min: 4
+  n_min: 3                   # 区間の点がこれ未満なら valid=0（重力既知なので2点で位置・速度が決まる。速度誤差は約0.38 m/s）
   outlier_mahalanobis: 3.0
   model_sigma_m: 0.003
   max_speed_m_s: 8.0
