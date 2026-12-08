@@ -10,7 +10,7 @@ reported as an "anomaly" instead of a hit. Two sources of joint angles are offer
                 t_perception (t_capture if absent): a few ms later than the true
                 sample time, negligible for the hit window (+-hit_window_s).
   fixed         one joint vector for the whole recording (e.g. run_real.py --hold-home
-                when its frame_log.npz is not available).
+                when its frame_log.npz is not available). home_q() gives the HOME pose.
 """
 
 from __future__ import annotations
@@ -21,6 +21,15 @@ import numpy as np
 
 from rebot_pingpong_real.perception.estimator import RacketPose, RacketPoseFn
 from rebot_pingpong_real.robot.kinematics import ArmKinematics
+
+
+def home_q() -> np.ndarray:
+  """HOME joint angles [rad] of the training (the pose run_real.py holds with --hold-home)."""
+  from rebot_pingpong.robots.rebot_b601_dm_constants import HOME_KEYFRAME  # imports mjlab: slow
+
+  from rebot_pingpong_real.config import JOINT_NAMES
+
+  return np.array([HOME_KEYFRAME.joint_pos[j] for j in JOINT_NAMES], float)
 
 
 def fixed(q: np.ndarray) -> RacketPoseFn:

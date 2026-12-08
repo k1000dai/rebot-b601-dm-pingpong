@@ -22,10 +22,14 @@ Usage:
   uv run python scripts/test_ball_detection.py --bag logs/real/<run>/camera.db3 \
       --extrinsics configs/extrinsics.yaml --run-log logs/real/<run>
 
-Hit detection (M4) needs the racket pose, as on the robot. It is computed from the
-joint angles of --run-log, or from --racket-q-deg (fixed joint angles, e.g. a
---hold-home run without its frame_log.npz). Without either, every bounce on the
-racket is reported as an "anomaly" (valid = 0 for post_anomaly_invalid_s).
+Hit detection (M4) needs the racket pose, as on the robot. Its joint angles come from
+the first of:
+  1. --run-log
+  2. frame_log.npz next to the bag (run_real.py --record saves both in one folder)
+  3. --racket-q-deg (fixed joint angles)
+  4. the HOME pose of the training (fixed; right for a --hold-home run only)
+Without a racket pose every bounce on the racket would be an "anomaly" (valid = 0 for
+post_anomaly_invalid_s) instead of a hit.
 """
 
 from __future__ import annotations
@@ -71,7 +75,7 @@ def main() -> None:
                        "time (second camera). auto: time if the bag name contains 'aux'")
   ap.add_argument("--racket-q-deg", type=float, nargs="+", default=None, metavar="DEG",
                   help="Fixed joint angles [deg] for the racket pose (hit detection) when there "
-                       "is no --run-log, e.g. the HOME pose of a --hold-home run")
+                       "is no run log. Default: the HOME pose of the training")
   args = ap.parse_args()
 
   cfg = load_config(args.config)
@@ -90,16 +94,26 @@ def main() -> None:
   bg = cam.read_many(n_bg)
   if len(bg) < n_bg:
     raise SystemExit(f"Recording too short for {n_bg} background frames.")
-  racket_pose_fn = None
+  log_next_to_bag = args.bag.parent / "frame_log.npz"
   if args.run_log is not None:
+    racket_src = "run_log"
     racket_pose_fn = offline_racket.from_run_log(args.run_log)
-    print("[test] racket pose: joint angles of the run log (hit detection on)")
+    print(f"[test] racket pose: joint angles of {args.run_log}")
+  elif log_next_to_bag.exists():
+    racket_src = "run_log"
+    racket_pose_fn = offline_racket.from_run_log(log_next_to_bag)
+    print(f"[test] racket pose: joint angles of {log_next_to_bag}")
   elif args.racket_q_deg is not None:
+    racket_src = "fixed"
     racket_pose_fn = offline_racket.fixed(np.deg2rad(args.racket_q_deg))
-    print(f"[test] racket pose: fixed q = {args.racket_q_deg} deg (hit detection on)")
+    print(f"[test] racket pose: fixed q = {args.racket_q_deg} deg")
   else:
-    print("[test] no racket pose: bounces on the racket are reported as anomalies, not hits.")
-  if racket_pose_fn is not None and extr is None:
+    racket_src = "home"
+    q_home = offline_racket.home_q()
+    racket_pose_fn = offline_racket.fixed(q_home)
+    print(f"[test] racket pose: HOME q = {np.round(np.rad2deg(q_home), 1).tolist()} deg "
+          "(no run log: correct only if the arm stayed at HOME, e.g. --hold-home)")
+  if extr is None:
     print("[test] WARNING: hit detection needs --extrinsics (racket pose is in the world frame).")
   pipe = PerceptionPipeline(cfg, cam.intrinsics, extr, racket_pose_fn)
   pipe.build_background(bg)
@@ -220,7 +234,7 @@ def main() -> None:
     "timing_ms": {k: {"median": _pct(v, 50), "p99": _pct(v, 99), "max": max(v)} for k, v in timings.items()},
     "mid_exposure_timestamp": cam.mid_exposure_supported,
     "world_frame": extr is not None,
-    "racket_pose": "run_log" if args.run_log is not None else ("fixed" if args.racket_q_deg else None),
+    "racket_pose": racket_src,
   }
   with open(f"{out}_summary.json", "w") as f:
     json.dump(summary, f, indent=2)
