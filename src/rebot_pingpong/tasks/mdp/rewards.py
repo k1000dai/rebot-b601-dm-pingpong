@@ -98,6 +98,43 @@ def bounce_contact_bonus(
   return (in_contact & centered & upward_bounce).float()
 
 
+def post_hit_ball_hvel_l2(
+  env: ManagerBasedRlEnv,
+  ball_name: str = "ball",
+  asset_cfg: SceneEntityCfg = _DEFAULT_PADDLE_CFG,
+  hit_radius: float = 0.08,
+) -> torch.Tensor:
+  """Squared horizontal ball speed [m^2/s^2] right after each hit, 0 otherwise.
+
+  A hit is the same event as in CameraTriggeredJointPositionAction: the ball's vz
+  turns from < 0 to > 0 within ``hit_radius`` of the paddle center. It is detected
+  here one policy step *before* the action term detects it and turns the ball by
+  ``bounce_dir_std_deg``, so the penalty sees the horizontal velocity the paddle
+  gave the ball, not the random scatter the policy cannot control.
+
+  The velocity is read from qvel (current), not ``root_link_lin_vel_w`` (one
+  physics substep stale at reward time), so the detection step matches the action
+  term's. Pushing the ball back to the center also needs horizontal velocity, so
+  keep the weight small.
+  """
+  robot: Entity = env.scene[asset_cfg.name]
+  ball: Entity = env.scene[ball_name]
+  lin_adr = ball.data.indexing.free_joint_v_adr[:3]
+  v = ball.data.data.qvel[:, lin_adr]
+  paddle_pos_w = robot.data.site_pos_w[:, asset_cfg.site_ids].squeeze(1)
+  near = torch.norm(ball.data.root_link_pos_w - paddle_pos_w, dim=-1) < hit_radius
+
+  key = f"_post_hit_hvel_{ball_name}"
+  last_vz = getattr(env, key, None)
+  if last_vz is None or last_vz.shape != v[:, 2].shape:
+    last_vz = torch.zeros_like(v[:, 2])
+  # episode_length_buf is 1 on the first step of an episode: last_vz is then from
+  # the previous episode.
+  hit = near & (last_vz < 0.0) & (v[:, 2] > 0.0) & (env.episode_length_buf > 1)
+  setattr(env, key, v[:, 2].clone())
+  return hit.float() * torch.sum(torch.square(v[:, :2]), dim=-1)
+
+
 def paddle_upright_reward(
   env: ManagerBasedRlEnv,
   asset_cfg: SceneEntityCfg = _DEFAULT_PADDLE_CFG,

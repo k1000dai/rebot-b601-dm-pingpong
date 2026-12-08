@@ -542,6 +542,7 @@ uv run play <タスク名> --checkpoint-file logs/rsl_rl/<実験名>/<run>/model
 | `--env.actions.joint-pos.bounce-dir-std-deg <度>` | 跳ね返り方向のばらつき。打った直後のボールの速度の向きを \|N(0, 値)\| 度だけランダムな方向へ傾ける（速さは変えない）。0 でなし | DR 版・Slow 版：5.0、ほか：0.0 |
 | `--env.rewards.action-rate-l2.weight <重み>` | action_rate_l2（アクションが前のステップから変わった量の 2 乗）の重み。**罰則なのでマイナスの値**で指定する。絶対値が大きいほど、指令をカクカク変えるのを嫌う | −0.01（全タスク） |
 | `--env.events.paddle-mount.params.tilt-std-deg <度>` | ラケットがグリッパの中で傾くずれ。エピソードごとに、柄の端を中心にラケットの面が傾く 2 軸を、それぞれ N(0, 値) 度で傾ける。0 でなし | 5.0（全タスク） |
+| `--env.rewards.post-hit-hvel.weight <重み>` | post_hit_hvel（打った直後のボールの水平速度の 2 乗 [m²/s²]）の重み。**罰則なのでマイナスの値**。ボールを横に飛ばすのを嫌うようになる。跳ね返り方向のランダムな曲げを入れる**前**の速度（＝ラケットの傾きで決まる分）だけを見る。中央へ戻す打球にも水平速度が要るので、小さめに | 0.0（なし、全タスク） |
 
 - **3 つとも学習時だけの設定です。** play モードでは跳ね返り方向のばらつきもラケットのずれも入りません。
 - **ラケットがずれても、方策はそれを知りません。** 方策の観測（ラケットの位置・向き・速度と、ラケットから見たボールの位置）は、設計どおりの位置（`nominal_paddle_center` site）から計算しています。実機ランナーも関節角度から設計どおりの位置を計算するので、それと同じ条件です。報酬・接触・critic の観測には、本物のラケット（`paddle_center` site）を使います。
@@ -695,4 +696,21 @@ GRID_ID=20261208-093000 bash scripts/grid_search_wrist_dr.sh
 ```bash
 uv run python scripts/plot_training_rewards.py grid logs/rsl_rl/rebot_b601_dm_pingpong_wrist_dr_grid \
     --match <GRID_ID> --out-dir logs/grid/<GRID_ID>
+```
+
+#### 打った直後の水平速度の罰を振るグリッドサーチ
+
+[scripts/grid_search_wrist_dr_hvel.sh](scripts/grid_search_wrist_dr_hvel.sh) は、前のグリッドの run `20261208-001537_bounce12.0_arate-0.05_mount10.0` の最後のチェックポイントから**追加学習**します（`grid_search_wrist_dr_bounce_wide.sh` と同じ元の run）。
+
+| 値 | 振る値 |
+|---|---|
+| 跳ね返り方向の標準偏差 [度] | 10.0、15.0、20.0 |
+| post_hit_hvel の重み | −1.0、−3.0、−10.0 |
+| action_rate_l2 の重み | −0.05（固定） |
+| ラケットのずれ [度] | 10.0（固定） |
+
+3 × 3 = **9 run** です。1 run あたり `ITER`（既定 2000）iteration 追加で学習します。環境変数・出力・再開のしかたは上と同じです（元の run は `BASE_RUN`、`BASE_CKPT` で変えられます）。run 名の末尾に `_hvel<重み>` が付き、比較グラフは重みごとに 3 マス（各マスに跳ね返り方向の 3 条件）になります。
+
+```bash
+bash scripts/grid_search_wrist_dr_hvel.sh
 ```

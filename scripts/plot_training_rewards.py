@@ -8,9 +8,10 @@ Two modes:
 
         uv run python scripts/plot_training_rewards.py run logs/rsl_rl/<exp>/<run>
 
-  grid  Grid search runs named ..._bounce<B>_arate<A>_mount<M> -> one PNG per metric.
-        Panels: one per (action_rate_l2 weight, paddle mount tilt); in each panel one
-        line per bounce direction std.
+  grid  Grid search runs named ..._bounce<B>_arate<A>_mount<M>[_hvel<H>] -> one PNG
+        per metric. Panels: one row per action_rate_l2 weight, one column per (paddle
+        mount tilt, post-hit horizontal speed penalty weight); in each panel one line
+        per bounce direction std.
 
         uv run python scripts/plot_training_rewards.py grid logs/rsl_rl/<exp> \
             --match <grid id> --out-dir logs/grid/<grid id>
@@ -50,7 +51,9 @@ TITLES = {
   "Train/mean_episode_length": "Mean episode length [steps]",
   "Policy/mean_std": "Policy action std (exploration)",
 }
-RUN_NAME_RE = re.compile(r"bounce(?P<b>[-\d.]+)_arate(?P<a>[-\d.]+)_mount(?P<m>[-\d.]+)")
+RUN_NAME_RE = re.compile(
+  r"bounce(?P<b>[-\d.]+)_arate(?P<a>[-\d.]+)_mount(?P<m>[-\d.]+)(?:_hvel(?P<h>[-\d.]+))?"
+)
 
 
 def load_scalars(run_dir: Path) -> dict[str, tuple[list[int], list[float]]]:
@@ -136,30 +139,34 @@ def plot_grid(exp_dir: Path, match: str, out_dir: Path, smooth: float) -> list[P
     m = RUN_NAME_RE.search(d.name)
     if m is None or not any(d.glob("events.out.tfevents.*")):
       continue
-    runs[(float(m["a"]), float(m["m"]), float(m["b"]))] = d
+    h = float(m["h"]) if m["h"] is not None else None  # None: run without hvel in its name
+    runs[(float(m["a"]), float(m["m"]), h, float(m["b"]))] = d
   if not runs:
     raise SystemExit(f"No grid runs matching '{match}' with logs in {exp_dir}")
   arates = sorted({k[0] for k in runs}, reverse=True)  # -0.01 (weak) first
-  mounts = sorted({k[1] for k in runs})
-  bounces = sorted({k[2] for k in runs})
+  # Columns: (mount tilt, hvel weight); hvel 0 (weak) first, runs without hvel before.
+  cols = sorted({(k[1], k[2]) for k in runs},
+                key=lambda c: (c[0], c[1] is not None, -(c[1] or 0.0)))
+  bounces = sorted({k[3] for k in runs})
   if len(bounces) > len(SERIES):
     raise SystemExit(f"At most {len(SERIES)} bounce values per panel, got {bounces}")
   data = {k: load_scalars(d) for k, d in runs.items()}
   outs = []
   for tag in MAIN_TAGS + ["Episode_Reward/bounce_contact", "Episode_Reward/action_rate_l2",
-                          "Policy/mean_std"]:
+                          "Episode_Reward/post_hit_hvel", "Policy/mean_std"]:
     fig, axes = plt.subplots(
-      len(arates), len(mounts), figsize=(5.0 * len(mounts), 3.4 * len(arates)),
+      len(arates), len(cols), figsize=(5.0 * len(cols), 3.4 * len(arates)),
       squeeze=False, sharex=True, sharey=True,
     )
     fig.patch.set_facecolor(SURFACE)
     for i, a in enumerate(arates):
-      for j, mt in enumerate(mounts):
+      for j, (mt, h) in enumerate(cols):
         ax = axes[i][j]
-        style_axes(ax, f"action_rate_l2 {a:g}, mount tilt {mt:g} deg")
+        title = f"action_rate_l2 {a:g}, mount tilt {mt:g} deg"
+        style_axes(ax, title if h is None else f"{title}, hvel {h:g}")
         ends = []  # (x, y, label) of each line end, labeled after all lines are drawn
         for s, b in enumerate(bounces):
-          d = data.get((a, mt, b))
+          d = data.get((a, mt, h, b))
           if d is None or tag not in d:
             continue
           steps, values = d[tag]

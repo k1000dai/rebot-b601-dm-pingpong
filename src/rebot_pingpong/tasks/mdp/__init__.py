@@ -24,6 +24,7 @@ from rebot_pingpong.tasks.mdp.rewards import (
   fine_motion_penalty,
   paddle_home_anchor_reward,
   paddle_upright_reward,
+  post_hit_ball_hvel_l2,
 )
 from rebot_pingpong.tasks.mdp.terminations import (
   ball_dropped,
@@ -47,6 +48,7 @@ __all__ = [
   "paddle_normal_base",
   "paddle_pos_base",
   "paddle_upright_reward",
+  "post_hit_ball_hvel_l2",
   "randomize_air_density",
   "randomize_ball_restitution",
   "randomize_paddle_mount",

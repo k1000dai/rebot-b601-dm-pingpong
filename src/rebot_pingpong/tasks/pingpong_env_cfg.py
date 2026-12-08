@@ -281,6 +281,13 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         "asset_cfg": paddle_site_cfg,
       },
     ),
+    # Horizontal ball speed^2 right after each hit, before the bounce direction
+    # scatter (0 = off; the grid search scripts/grid_search_wrist_dr_hvel.sh sets it).
+    "post_hit_hvel": RewardTermCfg(
+      func=pingpong_mdp.post_hit_ball_hvel_l2,
+      weight=0.0,
+      params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
+    ),
     "action_rate_l2": RewardTermCfg(
       func=velocity_mdp.action_rate_l2,
       weight=-0.01,
