@@ -21,6 +21,11 @@ Usage:
   # policy output of that run under each frame (from frame_log.npz)
   uv run python scripts/test_ball_detection.py --bag logs/real/<run>/camera.db3 \
       --extrinsics configs/extrinsics.yaml --run-log logs/real/<run>
+
+Hit detection (M4) needs the racket pose, as on the robot. It is computed from the
+joint angles of --run-log, or from --racket-q-deg (fixed joint angles, e.g. a
+--hold-home run without its frame_log.npz). Without either, every bounce on the
+racket is reported as an "anomaly" (valid = 0 for post_anomaly_invalid_s).
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ import numpy as np
 
 from rebot_pingpong_real.calibration.extrinsics import Extrinsics
 from rebot_pingpong_real.config import load_config
+from rebot_pingpong_real.perception import offline_racket
 from rebot_pingpong_real.perception.camera import RealSenseCamera
 from rebot_pingpong_real.perception.pipeline import PerceptionPipeline
 from rebot_pingpong_real.perception.run_log_overlay import RunLogOverlay
@@ -63,6 +69,9 @@ def main() -> None:
   ap.add_argument("--sync", choices=["auto", "frame", "time"], default="auto",
                   help="How to match frames to log rows: frame_number (main camera) or capture "
                        "time (second camera). auto: time if the bag name contains 'aux'")
+  ap.add_argument("--racket-q-deg", type=float, nargs="+", default=None, metavar="DEG",
+                  help="Fixed joint angles [deg] for the racket pose (hit detection) when there "
+                       "is no --run-log, e.g. the HOME pose of a --hold-home run")
   args = ap.parse_args()
 
   cfg = load_config(args.config)
@@ -81,7 +90,18 @@ def main() -> None:
   bg = cam.read_many(n_bg)
   if len(bg) < n_bg:
     raise SystemExit(f"Recording too short for {n_bg} background frames.")
-  pipe = PerceptionPipeline(cfg, cam.intrinsics, extr)
+  racket_pose_fn = None
+  if args.run_log is not None:
+    racket_pose_fn = offline_racket.from_run_log(args.run_log)
+    print("[test] racket pose: joint angles of the run log (hit detection on)")
+  elif args.racket_q_deg is not None:
+    racket_pose_fn = offline_racket.fixed(np.deg2rad(args.racket_q_deg))
+    print(f"[test] racket pose: fixed q = {args.racket_q_deg} deg (hit detection on)")
+  else:
+    print("[test] no racket pose: bounces on the racket are reported as anomalies, not hits.")
+  if racket_pose_fn is not None and extr is None:
+    print("[test] WARNING: hit detection needs --extrinsics (racket pose is in the world frame).")
+  pipe = PerceptionPipeline(cfg, cam.intrinsics, extr, racket_pose_fn)
   pipe.build_background(bg)
   pipe.detector.debug_masks = True  # Foreground panel in the video (adds ~0.5 ms).
   renderer = OverlayRenderer(cfg.detector.min_range_m, args.depth_max)
@@ -149,6 +169,7 @@ def main() -> None:
         "valid": int(st.valid),
         "segment": st.segment_id,
         "hit": int(st.hit_event),
+        "anomaly": int(st.anomaly_event),
         "status": st.status,
         "pos_x": f"{st.pos[0]:.4f}", "pos_y": f"{st.pos[1]:.4f}", "pos_z": f"{st.pos[2]:.4f}",
         "vel_x": f"{st.vel[0]:.4f}", "vel_y": f"{st.vel[1]:.4f}", "vel_z": f"{st.vel[2]:.4f}",
@@ -199,6 +220,7 @@ def main() -> None:
     "timing_ms": {k: {"median": _pct(v, 50), "p99": _pct(v, 99), "max": max(v)} for k, v in timings.items()},
     "mid_exposure_timestamp": cam.mid_exposure_supported,
     "world_frame": extr is not None,
+    "racket_pose": "run_log" if args.run_log is not None else ("fixed" if args.racket_q_deg else None),
   }
   with open(f"{out}_summary.json", "w") as f:
     json.dump(summary, f, indent=2)
