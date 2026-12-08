@@ -4,6 +4,8 @@
                   Seeed's motorbridge SDK (Rust core, Python binding).
   FakeBus         no arm: each joint follows its target with a first-order lag.
                   For running camera + perception + policy before risking the arm.
+  SimBus          no arm: a MuJoCo arm with the training-env actuators, stepped in
+                  real time (sim_bus.py). Moves like the simulation (run_real --no-robot).
 
 Joint vs motor angles (per joint, from the config):
   q_motor = direction * q_joint + offset_rad

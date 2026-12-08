@@ -94,7 +94,7 @@ control:
   predict_max_s: 0.15
 
 motors:
-  backend: motorbridge       # motorbridge（実機）/ fake（アームなしの動作確認）
+  backend: motorbridge       # motorbridge（実機）/ sim（アームなし：学習時と同じ MuJoCo のアーム）/ fake（アームなし：一次遅れ）
   serial_port: /dev/ttyACM0
   baud: 921600
   # 制御モード（docs/real_robot_guide.md の「ゲインの注意」を読むこと）

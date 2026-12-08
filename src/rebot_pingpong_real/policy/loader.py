@@ -14,7 +14,8 @@ forward pass is exactly the one used in training. The action is the mean of the
 Gaussian (no exploration noise on the robot).
 
 From env.yaml we read what the real robot must reproduce: the order of the actor
-observation terms, the action scale, the HOME pose and the PD gains. Reading them
+observation terms, the action scale, the HOME pose, the PD gains and the actuator /
+physics settings (used by the simulated motors of ``--no-robot``). Reading them
 from the run (instead of the current code) keeps an old checkpoint consistent even
 after the simulation config was edited.
 """
@@ -117,6 +118,20 @@ class TrainingSpec:
   damping: np.ndarray
   gravity_compensation: bool
   """Trained with the arm's weight compensated by the motors (feed-forward g(q))."""
+  effort_limit: np.ndarray
+  """Per joint actuator torque limit [Nm] (inf = none)."""
+  armature: np.ndarray
+  """Per joint reflected rotor inertia [kg m^2] (nan = the MJCF value)."""
+  frictionloss: np.ndarray
+  """Per joint dry friction [Nm] (nan = the MJCF value)."""
+  viscous_damping: np.ndarray
+  """Per joint passive damping [Nm s/rad] (nan = the MJCF value)."""
+  sim_timestep: float
+  """Physics timestep of the training env [s]."""
+  sim_integrator: str
+  actuator_correction_json: str | None
+  """Sim-to-real actuator correction used in training (not reproduced by the
+  simulated motors)."""
   policy_dt: float
   actor_cfg: dict[str, Any]
   obs_groups: dict[str, list[str]]
@@ -146,10 +161,20 @@ class TrainingSpec:
       raise NotImplementedError("Only use_default_offset=True is supported.")
 
     kp, kd = np.full(6, np.nan), np.full(6, np.nan)
+    effort = np.full(6, np.inf)
+    armature, friction, viscous = (np.full(6, np.nan) for _ in range(3))
+
+    def _opt(v: Any, default: float) -> float:
+      return default if v is None else float(v)
+
     for a in _find_actuators(robot):
       for i, j in enumerate(JOINT_NAMES):
         if any(re.fullmatch(p, j) for p in a["target_names_expr"]):
           kp[i], kd[i] = float(a["stiffness"]), float(a["damping"])
+          effort[i] = _opt(a.get("effort_limit"), np.inf)
+          armature[i] = _opt(a.get("armature"), np.nan)
+          friction[i] = _opt(a.get("frictionloss"), np.nan)
+          viscous[i] = _opt(a.get("viscous_damping"), np.nan)
     if np.isnan(kp).any():
       raise KeyError("Could not find the PD gains of every joint in env.yaml")
 
@@ -169,6 +194,13 @@ class TrainingSpec:
       damping=kd,
       # Absent in runs trained before gravity compensation existed -> False.
       gravity_compensation=bool(act.get("gravity_compensation", False)),
+      effort_limit=effort,
+      armature=armature,
+      frictionloss=friction,
+      viscous_damping=viscous,
+      sim_timestep=float(env["sim"]["mujoco"]["timestep"]),
+      sim_integrator=str(env["sim"]["mujoco"].get("integrator", "implicitfast")),
+      actuator_correction_json=act.get("actuator_correction_json"),
       policy_dt=dt,
       actor_cfg=dict(agent["actor"]),
       obs_groups=obs_groups,
@@ -211,7 +243,10 @@ class TrainingSpec:
       f"  target speed cap: {'none' if self.max_target_speed is None else self.max_target_speed.tolist()}\n"
       f"  sim PD kp       : {np.round(self.stiffness, 2).tolist()}\n"
       f"  sim PD kd       : {np.round(self.damping, 3).tolist()}\n"
-      f"  gravity comp.   : {'ON' if self.gravity_compensation else 'OFF'}"
+      f"  gravity comp.   : {'ON' if self.gravity_compensation else 'OFF'}\n"
+      f"  effort limit    : {self.effort_limit.tolist()}\n"
+      f"  armature        : {self.armature.tolist()}\n"
+      f"  physics         : dt {self.sim_timestep * 1e3:.3f} ms, {self.sim_integrator}"
     )
 
 

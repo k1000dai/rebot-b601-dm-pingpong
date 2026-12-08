@@ -62,6 +62,8 @@ class MotorProcessArgs:
   log_path: str | None
   gravity_compensation: bool = False
   """Add the arm's gravity torque g(q) as MIT feed-forward (as in training)."""
+  sim_arm: dict[str, Any] | None = None
+  """backend 'sim' only: the training-env arm (fields of sim_bus.SimArmParams)."""
 
 
 class _MinJerk:
@@ -364,6 +366,12 @@ class MotorProcess:
     self._set_status(MotorStatus.STARTING)
     if cfg.backend == "fake":
       self.bus = FakeBus(self.home + 0.05)
+    elif cfg.backend == "sim":
+      from rebot_pingpong_real.robot.sim_bus import SimArmParams, SimBus  # imports mujoco
+
+      if self.a.sim_arm is None:
+        raise ValueError("backend 'sim' needs MotorProcessArgs.sim_arm")
+      self.bus = SimBus(SimArmParams(**self.a.sim_arm), self.home + 0.05)
     elif cfg.backend == "motorbridge":
       self.bus = MotorbridgeBus(cfg, np.asarray(self.a.kp), np.asarray(self.a.kd))
     else:

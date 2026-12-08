@@ -236,7 +236,9 @@ def _default_joint_motors() -> list[JointMotorCfg]:
 @dataclass
 class MotorCfg:
   backend: str = "motorbridge"
-  """'motorbridge' (real arm) or 'fake' (no arm: joints follow the target with a lag)."""
+  """'motorbridge' (real arm), 'sim' (no arm: a MuJoCo arm that moves like the training
+  simulation, see robot/sim_bus.py) or 'fake' (no arm: joints follow the target with a
+  first-order lag; much faster than the real / simulated arm)."""
   serial_port: str = "/dev/ttyACM0"
   baud: int = 921600
   mode: str = "mit"

@@ -42,6 +42,24 @@ from rebot_pingpong_real.robot.shared_state import MotorStatus, SharedRobotState
 from rebot_pingpong_real.safety import PolicyGate
 
 
+NO_ARM_BACKENDS = ("fake", "sim")
+"""Motor backends without the real arm (run_real.py --no-robot)."""
+
+
+def sim_arm_params(spec, kp: np.ndarray, kd: np.ndarray) -> dict:
+  """backend 'sim': the training-env arm for SimBus (fields of SimArmParams)."""
+  if spec.actuator_correction_json:
+    print("[runner] WARNING: the checkpoint was trained with an actuator correction "
+          f"({spec.actuator_correction_json}); the simulated motors do not reproduce it.")
+  return dict(
+    kp=kp.tolist(), kd=kd.tolist(),
+    effort_limit=spec.effort_limit.tolist(), armature=spec.armature.tolist(),
+    frictionloss=spec.frictionloss.tolist(), viscous_damping=spec.viscous_damping.tolist(),
+    gravity_compensation=bool(spec.gravity_compensation),
+    timestep=float(spec.sim_timestep), integrator=spec.sim_integrator,
+  )
+
+
 def resolve_gains(cfg: RealRobotCfg, policy: TrainedPolicy) -> tuple[np.ndarray, np.ndarray]:
   """Motor gains: the config if set, otherwise the PD gains of the training env."""
   m = cfg.motors
@@ -58,11 +76,11 @@ def resolve_gains(cfg: RealRobotCfg, policy: TrainedPolicy) -> tuple[np.ndarray,
         "Set motors.mit_kp / mit_kd (and retrain with the same gains) or use "
         "motors.mode: pos_vel. See docs/real_robot_guide.md."
       )
-      if m.backend == "fake":
-        print(f"[runner] WARNING (ignored with the fake backend): {msg}")
+      if m.backend in NO_ARM_BACKENDS:
+        print(f"[runner] WARNING (ignored with the {m.backend} backend): {msg}")
       else:
         raise ValueError(msg)
-  elif policy.spec.gravity_compensation and m.backend != "fake":
+  elif policy.spec.gravity_compensation and m.backend not in NO_ARM_BACKENDS:
     raise ValueError(
       "The policy was trained with gravity compensation, which needs the MIT-mode "
       "feed-forward torque: set motors.mode: mit."
@@ -172,8 +190,15 @@ class RealRobotRunner:
       lower=self.kin.lower.tolist(),
       upper=self.kin.upper.tolist(),
       log_path=str(self.log_dir / "motor_log.npz"),
-      # Same feed-forward as the training env (read from the run's env.yaml).
-      gravity_compensation=self.policy.spec.gravity_compensation and self.cfg.motors.backend != "fake",
+      # Same feed-forward as the training env (read from the run's env.yaml). Not
+      # with the no-arm backends: 'sim' compensates gravity inside its model.
+      gravity_compensation=(
+        self.policy.spec.gravity_compensation and self.cfg.motors.backend not in NO_ARM_BACKENDS
+      ),
+      sim_arm=(
+        sim_arm_params(self.policy.spec, self.kp, self.kd)
+        if self.cfg.motors.backend == "sim" else None
+      ),
     )
     self.proc = ctx.Process(target=motor_process_main, args=(args, self.cmd_event), name="motor")
     self.proc.start()

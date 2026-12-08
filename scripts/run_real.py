@@ -4,8 +4,9 @@
       --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt \
       --extrinsics configs/extrinsics.yaml
 
-  # Without the arm (motors simulated by a first-order lag): camera + perception +
-  # policy only, to check the whole loop before powering the arm.
+  # Without the arm (motors simulated by a MuJoCo arm with the training-env actuators,
+  # so it moves like in training): camera + perception + policy only, to check the
+  # whole loop before powering the arm.
   uv run python scripts/run_real.py --checkpoint ... --extrinsics ... --no-robot --show
 
   # Arm held at HOME, the policy never starts: record ball drops on the HOME paddle
@@ -35,7 +36,11 @@ def main() -> None:
   ap.add_argument("--checkpoint", required=True, type=Path, help="model_XXXX.pt of a training run")
   ap.add_argument("--extrinsics", required=True, type=Path, help="Output of calibrate_extrinsics.py capture")
   ap.add_argument("--config", type=Path, default=None, help="Default: configs/real_robot.yaml")
-  ap.add_argument("--no-robot", action="store_true", help="Use the fake motor backend (no arm)")
+  ap.add_argument("--no-robot", action="store_true",
+                  help="No arm: simulated motors (a MuJoCo arm that moves like the training env)")
+  ap.add_argument("--no-robot-backend", choices=("sim", "fake"), default="sim",
+                  help="With --no-robot: 'sim' (default, training-env dynamics) or 'fake' "
+                       "(first-order lag, the old behavior)")
   ap.add_argument("--record", action="store_true", help="Also record the camera to camera.db3 in the log dir")
   ap.add_argument("--show", action="store_true",
                   help="Show the perception overlay (every 3rd frame; adds CPU load)")
@@ -50,7 +55,7 @@ def main() -> None:
 
   cfg = load_config(args.config)
   if args.no_robot:
-    cfg.motors.backend = "fake"
+    cfg.motors.backend = args.no_robot_backend
   log_dir = args.log_dir or PROJECT_ROOT / "logs" / "real" / datetime.now().strftime("%Y%m%d_%H%M%S")
   runner = RealRobotRunner(cfg, args.checkpoint, args.extrinsics, log_dir, record_bag=args.record, show=args.show,
                            aux_serial=args.aux_serial, aux_extrinsics_path=args.aux_extrinsics,
