@@ -379,6 +379,8 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
       mode="reset",
       params={
         "tilt_std_deg": PADDLE_MOUNT_TILT_STD_DEG,
+        # (0, 0): off. Otherwise always tilted forward by U(range) deg (tilt_std_deg 0).
+        "forward_tilt_range_deg": (0.0, 0.0),
         "asset_cfg": SceneEntityCfg("robot", body_names=("paddle_link",)),
       },
     )

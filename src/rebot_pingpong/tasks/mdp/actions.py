@@ -70,6 +70,15 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   spin) that the rigid sim contact does not reproduce. Detected once per policy
   step, so the change is applied up to one step (1/90 s) after the bounce."""
 
+  bounce_dir_std_mix_deg: tuple[float, ...] = ()
+  """If not empty, the std of the bounce direction scatter is drawn per hit from these
+  values [deg] with probabilities ``bounce_dir_std_mix_probs`` (e.g. (1, 10, 20) with
+  (0.75, 0.125, 0.125): most bounces are clean, some scatter widely). The tilt is then
+  |N(0, drawn std)| as with ``bounce_dir_std_deg``, which must be 0 when this is set."""
+
+  bounce_dir_std_mix_probs: tuple[float, ...] = ()
+  """Probabilities of ``bounce_dir_std_mix_deg`` (same length, sum 1)."""
+
   post_hit_radius: float = 0.08
   """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
 
@@ -136,7 +145,22 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._dropped_last = torch.zeros(n, dtype=torch.bool, device=dev)
     self._post_hit_left = torch.zeros(n, dtype=torch.long, device=dev)
     self._last_ball_vz = torch.zeros(n, device=dev)
-    self._detect_hits = cfg.post_hit_drop_steps is not None or cfg.bounce_dir_std_deg > 0.0
+    mix = cfg.bounce_dir_std_mix_deg
+    if mix:
+      if cfg.bounce_dir_std_deg > 0.0:
+        raise ValueError("Set bounce_dir_std_deg to 0 when bounce_dir_std_mix_deg is used")
+      probs = cfg.bounce_dir_std_mix_probs
+      if len(probs) != len(mix) or abs(sum(probs) - 1.0) > 1e-6 or min(probs) < 0.0:
+        raise ValueError(
+          f"bounce_dir_std_mix_probs {probs} must have one probability (>= 0, sum 1) "
+          f"per value of bounce_dir_std_mix_deg {mix}"
+        )
+    self._bounce_mix_std = torch.tensor(mix, dtype=torch.float32, device=env.device)
+    self._bounce_mix_probs = torch.tensor(
+      cfg.bounce_dir_std_mix_probs if mix else (), dtype=torch.float32, device=env.device
+    )
+    self._scatter = cfg.bounce_dir_std_deg > 0.0 or bool(mix)
+    self._detect_hits = cfg.post_hit_drop_steps is not None or self._scatter
     self._paddle_site_id = self._entity.find_sites(cfg.paddle_site)[0][0] if self._detect_hits else 0
     self._ramp = self._processed_actions.clone()
     self._max_speed = None
@@ -212,7 +236,13 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     e1 = torch.nn.functional.normalize(torch.cross(u, helper, dim=-1), dim=-1)
     e2 = torch.cross(u, e1, dim=-1)
     k = env_ids.shape[0]
-    tilt = torch.deg2rad(torch.randn(k, 1, device=u.device).abs() * self.cfg.bounce_dir_std_deg)
+    if self._bounce_mix_std.numel() > 0:
+      # Std drawn per hit from the mixture.
+      idx = torch.multinomial(self._bounce_mix_probs, k, replacement=True)
+      std = self._bounce_mix_std[idx].unsqueeze(-1).to(u.dtype)
+    else:
+      std = self.cfg.bounce_dir_std_deg
+    tilt = torch.deg2rad(torch.randn(k, 1, device=u.device, dtype=u.dtype).abs() * std)
     phi = torch.rand(k, 1, device=u.device) * (2.0 * torch.pi)
     d = torch.cos(phi) * e1 + torch.sin(phi) * e2
     new_v = speed * (torch.cos(tilt) * u + torch.sin(tilt) * d)
@@ -247,7 +277,7 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
       hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
       self._last_ball_vz = vz.clone()
-      if self.cfg.bounce_dir_std_deg > 0.0 and bool(hit.any()):
+      if self._scatter and bool(hit.any()):
         self._scatter_bounce(ball, hit.nonzero(as_tuple=True)[0])
     if self.cfg.post_hit_drop_steps is not None:
       assert hit is not None

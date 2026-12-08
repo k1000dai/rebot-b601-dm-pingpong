@@ -163,15 +163,36 @@ def randomize_paddle_mount(
   env_ids: torch.Tensor | None,
   tilt_std_deg: float,
   asset_cfg: SceneEntityCfg,
+  forward_tilt_range_deg: tuple[float, float] = (0.0, 0.0),
 ) -> None:
   """Tilt the paddle in the gripper: rotate body ``asset_cfg`` (paddle_link) about its
   origin (the handle end) by roll, pitch ~ N(0, ``tilt_std_deg``) each (about the
   handle axis x and across the blade y; no turn about the face normal z).
 
+  If ``forward_tilt_range_deg`` is not (0, 0), the paddle is instead always tilted
+  forward: pitch ~ U(range) [deg] about +y, roll 0 (``tilt_std_deg`` must be 0). At
+  HOME the paddle frame is aligned with the world frame (x: handle -> blade, away from
+  the robot), so a positive pitch turns the face normal toward +x and a ball dropped
+  from straight above bounces forward.
+
   The rotation is composed with the body's default orientation, so it does not
   accumulate over resets. Sites on the paddle (paddle_center) follow; sites on the
   gripper (nominal_paddle_center) do not.
   """
+  lo, hi = forward_tilt_range_deg
+  if (lo, hi) != (0.0, 0.0):
+    if tilt_std_deg != 0.0:
+      raise ValueError("Set tilt_std_deg to 0 when forward_tilt_range_deg is used")
+    mjlab_dr.body_quat(
+      env,
+      env_ids,
+      roll_range=(0.0, 0.0),
+      pitch_range=(math.radians(lo), math.radians(hi)),
+      yaw_range=(0.0, 0.0),
+      distribution="uniform",
+      asset_cfg=asset_cfg,
+    )
+    return
   std = math.radians(tilt_std_deg)
   mjlab_dr.body_quat(
     env,
