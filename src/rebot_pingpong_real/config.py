@@ -251,6 +251,11 @@ class MotorCfg:
   """Damiao MIT-mode limits (DM-J4340P / DM-J4310 manuals). Gains above them are an
   error, not silently clipped, because the arm would then move differently from the
   simulation."""
+  gravity_bias_nm: list[float] | None = None
+  """Per joint constant torque [Nm] added to the gravity feed-forward g(q) (MIT mode,
+  only with gravity compensation). Corrects the difference between the real weight
+  of the arm/paddle and the MJCF, so the arm settles at HOME as in simulation.
+  Measured by scripts/calibrate_home_gravity.py (README_real_calib.md). None = 0."""
   pos_vel_vlim: list[float] = field(default_factory=lambda: [5.0, 5.0, 5.0, 3.0, 3.0, 3.0])
   """POS_VEL mode velocity limit per joint [rad/s] (Seeed rebotarm_dm.yaml values)."""
   joints: list[JointMotorCfg] = field(default_factory=_default_joint_motors)

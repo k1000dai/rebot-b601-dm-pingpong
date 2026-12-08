@@ -200,16 +200,12 @@ uv run python scripts/run_real.py \
 - 出力は `logs/real/<日時>/` の `camera.db3`（録画）と `frame_log.npz`（毎フレームの知覚の結果・関節角度）です。`frame_log` の `gate` は全フレーム `hold_home`、`active` は全フレーム false になります
 - 解析は §5.2 と同じです。`--run-log` を付けると、関節角度も動画の下に描かれます
 
-```bash
-uv run python scripts/test_ball_detection.py --bag logs/real/<日時>/camera.db3 \
-    --extrinsics configs/extrinsics.yaml --run-log logs/real/<日時>
-```
-
 ### 5.2 解析して、結果を重ねた動画を作る
 
 ```bash
 uv run python scripts/test_ball_detection.py --bag recordings/drop_01.db3 \
-    --extrinsics configs/extrinsics.yaml
+    --extrinsics configs/extrinsics.yaml \
+    --run-log logs/real/<日時>
 ```
 
 本番と**同じコード**（M1〜M4）で録画を処理し、次のファイルを作ります。

@@ -79,6 +79,7 @@ uv run play Mjlab-PingPong-Bounce-Rebot-B601-DM --checkpoint-file logs/rsl_rl/re
 
 - 手順書：[docs/real_robot_guide.md](docs/real_robot_guide.md)（関節チェック → ボール検出のテスト → キャリブレーション → 実行 → 計測）
 - カメラの外部パラメータ（ChArUco）：[docs/calibration_guide.md](docs/calibration_guide.md)
+- HOME 姿勢でラケットが水平にならないとき（重さの違いの補正トルク）：[README_real_calib.md](README_real_calib.md)
 - 知覚の設計：[perception_architecture.md](perception_architecture.md)
 
 ```bash

@@ -105,6 +105,9 @@ motors:
   mit_kd: null               #        joint1〜3 は LeRobot と同じ kp=45, kd=5（MIT の上限内）
   mit_kp_max: 500.0
   mit_kd_max: 5.0
+  # 重力補償 g(q) に足す関節ごとの一定トルク [Nm]。実機の重さがモデルと違うと HOME で沈んで
+  # ラケットが傾くのを直す。scripts/calibrate_home_gravity.py で測る（README_real_calib.md）。null = 0
+  gravity_bias_nm: [0.000, 0.288, 0.330, 0.416, 0.025, 0.524]
   pos_vel_vlim: [5.0, 5.0, 5.0, 3.0, 3.0, 3.0]
   # 関節とモータの対応。q_motor = direction * q_joint + offset_rad
   # direction / offset_rad は scripts/check_joints.py で必ず確認すること
@@ -112,7 +115,7 @@ motors:
     - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: "4340P", direction: 1, offset_rad: 0.0}
     - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: "4340P", direction: 1, offset_rad: 0.0}
     - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: "4340P", direction: 1, offset_rad: 0.0}
-    - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", direction: 1, offset_rad: 0.0}
+    - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", direction: 1, offset_rad: -0.10}
     - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", direction: 1, offset_rad: 0.0}
     - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", direction: 1, offset_rad: 0.0}
   loop_hz: 500.0             # モータ通信のループ周期（6軸でどこまで出るかは要計測）

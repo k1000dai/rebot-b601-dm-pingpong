@@ -187,6 +187,12 @@ class MotorProcess:
       from rebot_pingpong_real.robot.gravity import GravityModel  # imports mujoco
 
       self.gravity = GravityModel()
+      bias = self.cfg.gravity_bias_nm
+      self.gravity_bias = np.zeros(6) if bias is None else np.asarray(bias, float)
+      if self.gravity_bias.shape != (6,):
+        raise ValueError(f"gravity_bias_nm must have 6 values: {bias}")
+      if np.any(self.gravity_bias):
+        print(f"[motor] gravity bias [Nm]: {self.gravity_bias.tolist()}", flush=True)
 
   # ------------------------------------------------------------------ helpers
 
@@ -252,7 +258,7 @@ class MotorProcess:
   def _send(self, target: np.ndarray) -> None:
     # g(q) at the latest measured angles (one loop old, like the simulated
     # gravcomp that uses the current state).
-    tau_ff = None if self.gravity is None else self.gravity(self.q)
+    tau_ff = None if self.gravity is None else self.gravity(self.q) + self.gravity_bias
     self.bus.send(self._brake(target), tau_ff)
 
   def _io(self, t_loop: float) -> bool:
