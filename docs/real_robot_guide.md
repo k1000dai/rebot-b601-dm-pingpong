@@ -181,6 +181,30 @@ uv run python scripts/record_realsense.py --out recordings/drop_01.db3 --seconds
 - カメラの設定（848×480・90fps・IR プロジェクタ OFF・露光 1ms）は [configs/real_robot.yaml](../configs/real_robot.yaml) の `camera` の値です。録画のときだけ変えるなら `--exposure-us 2000`、`--gain 64`、`--emitter`（プロジェクタ ON）が使えます
 - `.db3` は 1秒で約 100MB になります。`recordings/` は git に入れないようにしてあります
 
+#### アームを HOME 姿勢で止めたまま録画する
+
+`record_realsense.py` はアームを動かしません。ラケットを HOME 姿勢に置いたまま撮りたいときは、`run_real.py` に `--hold-home` と `--record` を付けます。`--hold-home` を付けると**方策は一度も動かず**、アームは HOME で保持されたままになります。起動時の関節チェック、ゆっくり HOME へ移動、ウォッチドッグ、終了時に `rest_pose` へ戻って脱力、といった安全装置は普段どおり働きます。
+
+```bash
+uv run python scripts/run_real.py \
+    --checkpoint logs/rsl_rl/<実験名>/<run>/model_<番号>.pt \
+    --extrinsics configs/extrinsics.yaml --hold-home --record
+```
+
+1. アームがゆっくり HOME へ移動する。録画はこのあと、カメラが起動したところから始まる
+2. 「ボールを視野の外に出して Enter」→ 背景を撮る。**このときボールを視野に入れない**（録画の最初の部分が、`test_ball_detection.py` の背景にもなる）
+3. もう一度 Enter を押してから、ボールを落とす
+4. Ctrl+C で終了する。アームは `rest_pose` へ戻ってから脱力する
+
+- `--checkpoint` は、HOME 姿勢・PD ゲイン・重力補償を学習した run の `params/env.yaml` から読むために必要です（方策そのものは使いません）
+- 出力は `logs/real/<日時>/` の `camera.db3`（録画）と `frame_log.npz`（毎フレームの知覚の結果・関節角度）です。`frame_log` の `gate` は全フレーム `hold_home`、`active` は全フレーム false になります
+- 解析は §5.2 と同じです。`--run-log` を付けると、関節角度も動画の下に描かれます
+
+```bash
+uv run python scripts/test_ball_detection.py --bag logs/real/<日時>/camera.db3 \
+    --extrinsics configs/extrinsics.yaml --run-log logs/real/<日時>
+```
+
 ### 5.2 解析して、結果を重ねた動画を作る
 
 ```bash

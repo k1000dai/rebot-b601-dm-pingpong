@@ -115,8 +115,12 @@ class RealRobotRunner:
     show: bool = False,
     aux_serial: str | None = None,
     aux_extrinsics_path: str | Path | None = None,
+    hold_home: bool = False,
   ):
     self.cfg = cfg
+    self.hold_home = hold_home
+    """Never start the policy: the arm stays at HOME (camera / perception / logs run as
+    usual). For recording ball drops with the paddle at HOME."""
     self.log_dir = Path(log_dir)
     self.log_dir.mkdir(parents=True, exist_ok=True)
     self.record_bag = record_bag
@@ -266,7 +270,11 @@ class RealRobotRunner:
       print("[runner] background ready.")
       if aux is not None:
         aux.start_thread()
-      input("[runner] Press Enter to arm. The policy starts when a ball is seen. Ctrl+C to stop.\n")
+      if self.hold_home:
+        input("[runner] HOLD-HOME: the policy never starts, the arm stays at HOME. "
+              "Press Enter to begin. Ctrl+C to stop.\n")
+      else:
+        input("[runner] Press Enter to arm. The policy starts when a ball is seen. Ctrl+C to stop.\n")
       if aux is not None:
         aux.clear()
 
@@ -312,7 +320,9 @@ class RealRobotRunner:
         # Policy gate (safety.py): start only on sim-like inputs, stop on a far ball.
         self.gate.observe(ball, frame.t_capture)
         gate_msg = ""
-        if active:
+        if self.hold_home:
+          gate_msg = "hold_home"
+        elif active:
           stop = self.gate.stop_reason(ball)
           if stop is not None:
             active, ramp, lost_since = False, (target.copy(), now()), None
