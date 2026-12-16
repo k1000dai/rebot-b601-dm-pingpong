@@ -39,6 +39,7 @@
 - `scripts/recover_extrinsics_from_run_log.py` を追加しました。`frame_log.npz` に残っている走行時の観測位置と、db3 を再生して得たカメラ座標の位置を重ね合わせて、走行時の外部パラメータを復元します。
   - 復元した外部パラメータを使って再処理した観測位置と、走行時に記録された観測位置との差は、中央値で 1〜2mm でした。
 - `runner.py` を変更し、走行時に使った外部パラメータを `<ログフォルダ>/extrinsics.yaml` として保存するようにしました。今後のログでは取り違えが起きません。
+- 復元のアルゴリズム（Kabsch 法と外れた組の除去）と、重力の向きによる確認方法は [calibration_guide.md](calibration_guide.md) §8 に書きました。復元した値で `configs/extrinsics.yaml` を置き換えました。
 - `test_ball_detection.py` を変更し、走行時の観測位置との差を summary の `obs_vs_run_log_m` に出すようにしました。差が 2cm を超えると警告します（2fc8fa5）。
 
 ---
@@ -164,12 +165,9 @@
 ## 9. 判断してほしいこと
 
 1. ~~`brightness_threshold` を 42 から 48 にするか~~ → 48 に変更済み。
-2. **`configs/extrinsics.yaml` をどうするか**
-   - 今のカメラの取り付け位置に合わせて再キャリブレーションするか、走行時の値（`logs/real/*/extrinsics_recovered.yaml`）に置き換えるか、を決める必要があります。
-   - どちらが今のカメラ位置と合っているかは、ログからは分かりません。
+2. ~~`configs/extrinsics.yaml` をどうするか~~ → 185857 から復元した値に置き換えました。落下軌跡の加速度がほぼ真下を向くことも確認しました（[calibration_guide.md](calibration_guide.md) §8）。
 3. ~~`workspace_box_m` を設定するか~~ → 設定済み（§12）。
-4. **`post_anomaly_invalid_s` を短くするか**（0.05秒 → 0.02秒）
-   - ボール上の valid は約20% 増えますが、誤検出の軌跡も valid になります。今は変えていません。
+4. ~~`post_anomaly_invalid_s` を短くするか~~ → 今は変えない（ユーザー判断）。
 5. ~~ヒット窓の後ろ側を延ばすか~~ → 0.10秒に延ばしました（`hit_window_after_s`、§13）。
 
 ---
@@ -183,7 +181,8 @@
 | 2fc8fa5 | f0ab23c の検出・推定ロジックを取り消し、e02db28 の状態に戻した。再処理で外部パラメータの取り違えを警告する機能を追加 |
 | dcb2e49 | 推定器：フィット前に外れ値が来たら、ヒット・異常の判定をせずに区間を始め直す（`prefit_outlier_restart`） |
 | be79fc7 | 明るさの閾値を 48 に（ユーザーが変更）。作業空間の箱を設定（§12）。設計書の値を更新 |
-| （この版） | ヒット窓の後ろ側を 0.10秒に（`hit_window_after_s`、§13） |
+| e3e7a1c | ヒット窓の後ろ側を 0.10秒に（`hit_window_after_s`、§13） |
+| （この版） | `configs/extrinsics.yaml` を復元した値に置き換え。復元のアルゴリズムを calibration_guide.md §8 に追記 |
 
 f0ab23c で試して外したもの：
 - **ボール大の塊ごとの候補**：処理時間が約2倍になるのに、効果は閾値48とほぼ同じでした。
