@@ -6,7 +6,7 @@ perception_architecture.md §3. No neural network: two masks are combined.
   foreground  depth is valid and closer than the background depth by a margin
 
   candidates = (bright AND foreground)                       # normal path
-             OR (bright AND no depth AND brighter than bg)   # depth-missing path (§3.3)
+             OR (bright AND no depth)                        # depth-missing path (§3.3)
 
 Then: morphology, contours, filters on area / circularity / apparent size, and the
 candidate nearest to the predicted position (gating) is chosen.
@@ -94,8 +94,6 @@ class BallDetector:
     fg_raw = np.where(self.bg_depth_m > 0, (self.bg_depth_m - cfg.bg_margin_m) / scale, max_raw)
     self._fg_below_raw = np.clip(np.minimum(fg_raw, max_raw), 0, 65535).astype(np.uint16)
     self._min_raw = int(np.ceil(cfg.min_range_m / scale))
-    dm = np.maximum(self.bg_ir + cfg.depth_missing_min_bg_diff, cfg.brightness_threshold)
-    self._dm_ir_min = np.clip(dm, 0, 255).astype(np.uint8)
 
   # ------------------------------------------------------------------ detection
 
@@ -116,13 +114,14 @@ class BallDetector:
     # (few) bright pixels. Thresholds are precomputed per pixel in raw depth units:
     #   foreground: depth > min range and depth < background - margin
     #               (where the background had no depth: < max range)
-    #   depth-missing path: no depth and clearly brighter than the background image
+    #   depth-missing path: no depth (any bright pixel; stereo often fails on the
+    #   textureless ball with the emitter off, which used to cut holes in its blob)
     bright = ir >= cfg.brightness_threshold
     idx = np.flatnonzero(bright)
     d = depth.ravel()[idx]
     keep = (d > self._min_raw) & (d < self._fg_below_raw.ravel()[idx])
     if cfg.depth_missing_path:
-      keep |= (d == 0) & (ir.ravel()[idx] >= self._dm_ir_min.ravel()[idx])
+      keep |= d == 0
     mask_u8 = np.zeros(depth.shape, np.uint8)
     mask_u8.ravel()[idx[keep]] = 1
 

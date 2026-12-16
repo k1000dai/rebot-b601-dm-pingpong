@@ -83,9 +83,7 @@ class DetectorCfg:
   """Mono (Y8) value above which a pixel counts as bright. Tune with
   scripts/test_ball_detection.py."""
   depth_missing_path: bool = True
-  """Also accept bright pixels without depth (§3.3), if they are brighter than the
-  background mono image by ``depth_missing_min_bg_diff``."""
-  depth_missing_min_bg_diff: int = 40
+  """Also accept bright pixels without depth (§3.3), whatever the background was."""
   open_kernel_px: int = 3
   close_kernel_px: int = 5
   min_area_px: int = 12
