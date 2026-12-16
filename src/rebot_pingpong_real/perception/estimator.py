@@ -111,7 +111,15 @@ class BallStateEstimator:
       return self._state(t_frame, valid=False, detected=False, status="no_detection")
 
     hit = anomaly = False
-    if self._is_outlier(obs):
+    restarted = False
+    outlier = self._is_outlier(obs)
+    if outlier and self._fit is None and cfg.prefit_outlier_restart:
+      # Before the fit exists the segment has only 1..n_min-1 points, and one of them
+      # may be a false detection (e.g. a small blob without depth). Such points are
+      # not trusted enough to call a hit / anomaly: drop them and start again here.
+      self._start_segment([obs])
+      restarted = True
+    elif outlier:
       self._pending.append(obs)
       if len(self._pending) < cfg.hit_confirm_count:
         return self._state(t_frame, valid=False, detected=True, status="outlier_pending")
@@ -134,6 +142,8 @@ class BallStateEstimator:
       status = "ok"
     elif self._fit is None:
       status = f"few_points({len(self._segment)}/{cfg.n_min})"
+      if restarted:
+        status = "restart " + status
     else:
       status = "after_anomaly"
     return self._state(

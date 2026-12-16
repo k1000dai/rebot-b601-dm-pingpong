@@ -56,6 +56,7 @@ estimator:                   # M4：放物線フィットとヒット検出（§
   outlier_mahalanobis: 4.0
   model_sigma_m: 0.003
   max_speed_m_s: 8.0
+  prefit_outlier_restart: true  # フィット前（n_min 未満）に速度で外れた点が来たら、ヒット・anomaly 判定をせずその点から区間をやり直す
   hit_confirm_count: 2
   hit_window_s: 0.05
   hit_normal_margin_m: 0.02

@@ -144,6 +144,10 @@ class EstimatorCfg:
   max_speed_m_s: float = 8.0
   """Before the fit is available (fewer than n_min points), a new point implying a
   faster motion than this from the previous point counts as an outlier."""
+  prefit_outlier_restart: bool = True
+  """If an outlier (max_speed_m_s) arrives before the fit exists, restart the segment
+  from it instead of holding it as pending: the 1..n_min-1 earlier points are not
+  trusted enough to decide a hit / anomaly."""
   hit_confirm_count: int = 2
   """Consecutive outliers needed to confirm a hit (or an anomaly)."""
   hit_window_s: float = 0.05
