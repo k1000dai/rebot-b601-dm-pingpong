@@ -6,7 +6,8 @@ perception_architecture.md §3. No neural network: two masks are combined.
   foreground  depth is valid and closer than the background depth by a margin
 
   candidates = (bright AND foreground)                       # normal path
-             OR (bright AND no depth)                        # depth-missing path (§3.3)
+             OR (bright AND no depth AND brighter than bg)   # depth-missing path (§3.3)
+             OR (bright AND no depth AND touching the normal path)  # holes in the ball
 
 Then: morphology, contours, filters on area / circularity / apparent size, and the
 candidate nearest to the predicted position (gating) is chosen.
@@ -94,6 +95,8 @@ class BallDetector:
     fg_raw = np.where(self.bg_depth_m > 0, (self.bg_depth_m - cfg.bg_margin_m) / scale, max_raw)
     self._fg_below_raw = np.clip(np.minimum(fg_raw, max_raw), 0, 65535).astype(np.uint16)
     self._min_raw = int(np.ceil(cfg.min_range_m / scale))
+    dm = np.maximum(self.bg_ir + cfg.depth_missing_min_bg_diff, cfg.brightness_threshold)
+    self._dm_ir_min = np.clip(dm, 0, 255).astype(np.uint8)
 
   # ------------------------------------------------------------------ detection
 
@@ -114,14 +117,22 @@ class BallDetector:
     # (few) bright pixels. Thresholds are precomputed per pixel in raw depth units:
     #   foreground: depth > min range and depth < background - margin
     #               (where the background had no depth: < max range)
-    #   depth-missing path: no depth (any bright pixel; stereo often fails on the
-    #   textureless ball with the emitter off, which used to cut holes in its blob)
+    #   depth-missing path: no depth and clearly brighter than the background image
+    #   hole filling: no depth, but 8-connected (through other no-depth bright pixels)
+    #               to a foreground pixel. Stereo often fails on parts of the
+    #               textureless ball (emitter off), which cut holes in its blob and
+    #               spoiled circularity / centroid. Bright no-depth spots on the arm
+    #               that touch no foreground are NOT admitted by this rule.
     bright = ir >= cfg.brightness_threshold
     idx = np.flatnonzero(bright)
     d = depth.ravel()[idx]
-    keep = (d > self._min_raw) & (d < self._fg_below_raw.ravel()[idx])
+    fg = (d > self._min_raw) & (d < self._fg_below_raw.ravel()[idx])
+    keep = fg.copy()
     if cfg.depth_missing_path:
-      keep |= d == 0
+      no_depth = d == 0
+      keep |= no_depth & (ir.ravel()[idx] >= self._dm_ir_min.ravel()[idx])
+      if cfg.fill_depth_holes and fg.any() and no_depth.any():
+        keep |= no_depth & self._touches_foreground(idx, fg | no_depth, fg, depth.shape)
     mask_u8 = np.zeros(depth.shape, np.uint8)
     mask_u8.ravel()[idx[keep]] = 1
 
@@ -160,6 +171,22 @@ class BallDetector:
     if chosen is not None:
       chosen.n_candidates = len(candidates)
     return chosen
+
+  @staticmethod
+  def _touches_foreground(
+    idx: np.ndarray, member: np.ndarray, fg: np.ndarray, shape: tuple[int, ...]
+  ) -> np.ndarray:
+    """For each pixel idx[i]: is its 8-connected component of the ``member`` pixels
+    one that contains a foreground pixel? (Only the bounding box is labeled.)"""
+    ys, xs = np.divmod(idx[member], shape[1])
+    y0, x0 = ys.min(), xs.min()
+    roi = np.zeros((ys.max() - y0 + 1, xs.max() - x0 + 1), np.uint8)
+    roi[ys - y0, xs - x0] = 1
+    _, labels = cv2.connectedComponents(roi, connectivity=8)
+    lab = np.zeros(idx.shape, np.int32)
+    lab[member] = labels[ys - y0, xs - x0]
+    fg_labels = np.unique(lab[fg])
+    return np.isin(lab, fg_labels[fg_labels > 0])
 
   def _evaluate(
     self, contour: np.ndarray, depth_raw: np.ndarray, depth_scale: float

@@ -24,7 +24,9 @@ detector:                    # M1：2D検出（§3）
   max_range_m: 1.5
   bg_margin_m: 0.05          # 背景よりこれだけ手前なら「前景」
   brightness_threshold: 42  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
-  depth_missing_path: true   # 深度が抜けた（0の）明るい画素も無条件に候補に入れる（§3.3）
+  depth_missing_path: true   # 深度が抜けた明るい画素からも候補を作る（§3.3）
+  depth_missing_min_bg_diff: 40  # 前景とつながっていない深度0の画素は、背景よりこれだけ明るいときだけ候補にする
+  fill_depth_holes: true     # 深度0の明るい画素でも、前景（深度あり）の画素とつながっていれば候補に入れる（ボール内部の深度の抜けを埋める）
   open_kernel_px: 3
   close_kernel_px: 5
   min_area_px: 12
