@@ -90,6 +90,22 @@ class DetectorCfg:
   """With depth_missing_path: also accept bright pixels without depth that are
   8-connected (through other such pixels) to a foreground pixel, i.e. holes where
   stereo failed on the ball. Isolated bright no-depth spots are not affected."""
+  fill_depth_holes_mode: str = "hull"
+  """How fill_depth_holes picks the no-depth pixels: "hull" = inside the convex hull of
+  each foreground blob; "connected" = 8-connected (through other bright no-depth
+  pixels) to any foreground pixel, however far (floods the racket face / arm plates)."""
+  core_candidates: bool = True
+  """Also make one candidate per ball-sized foreground core (core plus bright no-depth
+  pixels inside a disk of the expected ball radius). Finds the ball when it touches the
+  racket / arm in the mask, or when its rim has no depth."""
+  core_min_frac: float = 0.08
+  """A core smaller than this * (expected ball area at its depth) is noise."""
+  core_max_frac: float = 1.5
+  """A core larger than this * (expected ball area at its depth) is not a ball."""
+  core_disk_scale: float = 1.2
+  """Radius of the candidate disk around a core, in expected ball radii."""
+  core_max_candidates: int = 8
+  """At most this many cores (largest first) are tried per frame (time bound)."""
   open_kernel_px: int = 3
   close_kernel_px: int = 5
   min_area_px: int = 12
@@ -147,7 +163,11 @@ class EstimatorCfg:
   hit_confirm_count: int = 2
   """Consecutive outliers needed to confirm a hit (or an anomaly)."""
   hit_window_s: float = 0.05
-  """A hit candidate opens the window [t - w, t + w]."""
+  """A hit candidate opens the window [t - w, t + w_after]."""
+  hit_window_after_s: float | None = None
+  """w_after of the window (None = hit_window_s). The first observation after a hit
+  often comes late: while the ball touches the racket it is merged with it in the
+  mask, so a few frames are missed and the window may already be closed."""
   hit_normal_margin_m: float = 0.02
   hit_edge_margin_m: float = 0.01
   racket_half_extent_m: tuple[float, float] = (0.0595, 0.055)
