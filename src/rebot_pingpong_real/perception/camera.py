@@ -28,6 +28,9 @@ class RealSenseCamera:
       while (frame := cam.read()) is not None: ...
   """
 
+  PLAYBACK_STALL_LIMIT_MS = 30_000
+  """Playback only: longest wait for a frame while playback is still 'playing'."""
+
   def __init__(
     self,
     cfg: CameraCfg,
@@ -45,6 +48,8 @@ class RealSenseCamera:
     self.depth_scale: float = 0.001
     self.mid_exposure_supported: bool | None = None
     self.timestamp_domain: str = ""
+    self.playback_stalls = 0
+    """Playback timeouts that were waited out because playback was still running."""
 
   @property
   def is_playback(self) -> bool:
@@ -139,9 +144,24 @@ class RealSenseCamera:
   def read(self) -> Frame | None:
     """Next frame. Returns None at the end of a recording (or on a live timeout)."""
     assert self._pipeline is not None, "call start() first"
-    ok, frames = self._pipeline.try_wait_for_frames(self.cfg.frame_timeout_ms)
-    if not ok:
-      return None
+    waited_ms = 0
+    while True:
+      ok, frames = self._pipeline.try_wait_for_frames(self.cfg.frame_timeout_ms)
+      if ok:
+        break
+      waited_ms += self.cfg.frame_timeout_ms
+      # Playback (set_real_time(False)) sometimes stalls for over a second in the
+      # middle of a recording. A timeout is the end only once playback has stopped;
+      # while it is still playing, wait again (up to PLAYBACK_STALL_LIMIT_MS).
+      if (
+        not self.is_playback
+        or self._playback.current_status() == rs.playback_status.stopped
+        or waited_ms >= self.PLAYBACK_STALL_LIMIT_MS
+      ):
+        if self.is_playback and waited_ms >= self.PLAYBACK_STALL_LIMIT_MS:
+          print(f"[camera] WARNING: playback still 'playing' but no frame for {waited_ms / 1000:.0f} s; giving up.")
+        return None
+      self.playback_stalls += 1
     skipped = 0
     if self.cfg.drain_to_latest and not self.is_playback:
       while True:

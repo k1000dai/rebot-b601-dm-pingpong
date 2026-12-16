@@ -216,6 +216,7 @@ def main() -> None:
     "frames_processed": n,
     "background_frames": n_bg,
     "frames_lost_in_recording": int(np.sum(np.maximum(gaps - 1, 0))),
+    "playback_stalls_waited_out": cam.playback_stalls,
     "detected_frames": n_det,
     "detected_rate_all_frames": n_det / n,
     "missed_while_tracking": int(missed_tracking),
