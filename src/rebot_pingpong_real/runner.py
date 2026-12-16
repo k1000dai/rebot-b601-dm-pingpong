@@ -253,6 +253,11 @@ class RealRobotRunner:
     cfg = self.cfg
     (self.log_dir / "config.json").write_text(json.dumps(to_dict(cfg), indent=2, default=str))
     (self.log_dir / "training_spec.txt").write_text(self.policy.spec.summary())
+    # The extrinsics used for this run: replays (test_ball_detection.py) must use the
+    # same T_world_cam, and configs/extrinsics.yaml may be recalibrated later.
+    self.extr.save(self.log_dir / "extrinsics.yaml")
+    if self.aux_extr is not None:
+      self.aux_extr.save(self.log_dir / "extrinsics_aux.yaml")
     flog = _FrameLog()
     last_flush = now()
     cam = RealSenseCamera(cfg.camera, record_path=self.log_dir / "camera.db3" if self.record_bag else None)
