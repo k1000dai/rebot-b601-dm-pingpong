@@ -23,7 +23,7 @@ detector:                    # M1：2D検出（§3）
   min_range_m: 0.20
   max_range_m: 1.5
   bg_margin_m: 0.05          # 背景よりこれだけ手前なら「前景」
-  brightness_threshold: 42  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
+  brightness_threshold: 48  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
   depth_missing_path: true   # 深度が抜けた明るい画素からも候補を作る（§3.3）
   depth_missing_min_bg_diff: 40  # 前景とつながっていない深度0の画素は、背景よりこれだけ明るいときだけ候補にする
   fill_depth_holes: true     # 深度0の明るい画素でも、前景（深度あり）の画素とつながっていれば候補に入れる（ボール内部の深度の抜けを埋める）
@@ -46,8 +46,11 @@ localizer:                   # M2：3D化（§4）
   depth_size_abs_tol_m: 0.02
   allow_size_only: true
   # ロボット座標でこの箱の外の観測は捨てる（人や遠くの物の誤検出対策）。null = 制限なし
-  # 例：[[0.15, -0.35, 0.45], [0.80, 0.35, 1.40]]（HOME のラケット中心 (0.47, 0, 0.57) の周り）
-  workspace_box_m: null
+  # HOME のラケット中心 (0.47, 0, 0.57) の周り：水平 ±0.32〜0.35 m（方策の停止 stop_xy_m 0.30 より広い）、
+  # 高さはラケット中心の 17 cm 下〜83 cm 上。方策の実行中のラケット中心の最低は z 0.48（20261208 の2ログ）なので
+  # 下端 0.40 で 8 cm の余裕。捨てるのは床下・遠くの静止物・size 由来のありえない位置の誤検出と、
+  # ラケットより下に落ちていくボール（docs/perception_review_20261216.md §12）
+  workspace_box_m: [[0.15, -0.35, 0.40], [0.80, 0.35, 1.40]]
 
 estimator:                   # M4：放物線フィットとヒット検出（§5）
   gravity: 9.80
