@@ -26,9 +26,7 @@ detector:                    # M1：2D検出（§3）
   brightness_threshold: 42  # モノクロ画像でこれ以上なら「明るい」。test_ball_detection.py で調整
   depth_missing_path: true   # 深度が抜けた明るい画素からも候補を作る（§3.3）
   depth_missing_min_bg_diff: 40  # 前景とつながっていない深度0の画素は、背景よりこれだけ明るいときだけ候補にする
-  fill_depth_holes: true     # 深度0の明るい画素でも、前景（深度あり）の塊の内側なら候補に入れる（ボール内部の深度の抜けを埋める）
-  fill_depth_holes_mode: hull  # hull = 前景の塊の凸包の内側だけ埋める / connected = つながっていれば遠くても埋める（ラケット面が丸ごと埋まって誤検出になる）
-  core_candidates: true      # ボール大の前景の芯ごとにも候補を作る（ボールがラケット・アームに接して融合したとき、外周の深度が抜けたときにも見つける）
+  fill_depth_holes: true     # 深度0の明るい画素でも、前景（深度あり）の画素とつながっていれば候補に入れる（ボール内部の深度の抜けを埋める）
   open_kernel_px: 3
   close_kernel_px: 5
   min_area_px: 12
@@ -59,8 +57,7 @@ estimator:                   # M4：放物線フィットとヒット検出（§
   model_sigma_m: 0.003
   max_speed_m_s: 8.0
   hit_confirm_count: 2
-  hit_window_s: 0.05         # ヒット候補の時間窓：予測した接触時刻のこの時間前から
-  hit_window_after_s: 0.10   # この時間後まで（打球の瞬間はボールを数フレーム見失うので後ろを長めに）
+  hit_window_s: 0.05
   hit_normal_margin_m: 0.02
   hit_edge_margin_m: 0.01
   racket_half_extent_m: [0.0595, 0.055]

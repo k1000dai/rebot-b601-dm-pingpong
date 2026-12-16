@@ -95,6 +95,17 @@ def main() -> None:
   if len(bg) < n_bg:
     raise SystemExit(f"Recording too short for {n_bg} background frames.")
   log_next_to_bag = args.bag.parent / "frame_log.npz"
+  # Observations of the recorded run (world frame), to check that --extrinsics is the
+  # one the robot used: with another file every 3D position (and the hit detection)
+  # is wrong. scripts/recover_extrinsics_from_run_log.py recovers the right one.
+  log_for_check = args.run_log if args.run_log is not None else (log_next_to_bag if log_next_to_bag.exists() else None)
+  logged_obs: dict[int, np.ndarray] = {}
+  if log_for_check is not None and extr is not None:
+    lp = Path(log_for_check)
+    with np.load(lp / "frame_log.npz" if lp.is_dir() else lp, allow_pickle=False) as z:
+      if "main_obs" in z.files:
+        logged_obs = {int(f): o for f, o in zip(z["frame_number"], z["main_obs"]) if not np.isnan(o).any()}
+  obs_vs_log: list[float] = []
   if args.run_log is not None:
     racket_src = "run_log"
     racket_pose_fn = offline_racket.from_run_log(args.run_log)
@@ -147,6 +158,8 @@ def main() -> None:
         rejects[res.reject_reason] += 1
       if obs is not None:
         sources[obs.source] += 1
+        if obs.source == "depth" and frame.frame_number in logged_obs:
+          obs_vs_log.append(float(np.linalg.norm(obs.p_world - logged_obs[frame.frame_number])))
       if det is not None and det.z_depth is not None:
         ratios.append(det.diameter_px / pipe.detector.expected_diameter_px(det.z_depth))
       if st.valid:
@@ -235,12 +248,20 @@ def main() -> None:
     "timing_ms": {k: {"median": _pct(v, 50), "p99": _pct(v, 99), "max": max(v)} for k, v in timings.items()},
     "mid_exposure_timestamp": cam.mid_exposure_supported,
     "world_frame": extr is not None,
+    "extrinsics": str(args.extrinsics) if args.extrinsics else None,
+    "obs_vs_run_log_m": {
+      "n": len(obs_vs_log), "median": _pct(obs_vs_log, 50), "p90": _pct(obs_vs_log, 90),
+    },
     "racket_pose": racket_src,
   }
   with open(f"{out}_summary.json", "w") as f:
     json.dump(summary, f, indent=2)
 
   print(json.dumps(summary, indent=2))
+  if obs_vs_log and np.median(obs_vs_log) > 0.02:
+    print(f"[test] WARNING: the 3D observations differ from the recorded run by "
+          f"{np.median(obs_vs_log) * 100:.0f} cm (median). --extrinsics is probably not the file the "
+          "robot used: try scripts/recover_extrinsics_from_run_log.py.")
   if run_log is not None:
     print(f"[test] {run_log.summary()}")
   print(f"[test] video   : {video_path}  ({args.video_fps:g} fps; recording is {cfg.camera.fps} fps)")

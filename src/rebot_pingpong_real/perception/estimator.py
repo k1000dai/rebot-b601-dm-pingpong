@@ -112,13 +112,6 @@ class BallStateEstimator:
 
     hit = anomaly = False
     if self._is_outlier(obs):
-      # The pending outliers must be one physical object: an outlier too far from the
-      # previous pending one (faster than max_speed_m_s) restarts the pending list.
-      # Otherwise a one-frame false detection (often picked while the ball is merged
-      # with the racket at the hit) became the first point of the new segment and
-      # spoiled its fit, so the true ball right after the hit turned into an anomaly.
-      if self._pending and self._speed(self._pending[-1], obs) > cfg.max_speed_m_s:
-        self._pending = []
       self._pending.append(obs)
       if len(self._pending) < cfg.hit_confirm_count:
         return self._state(t_frame, valid=False, detected=True, status="outlier_pending")
@@ -166,15 +159,12 @@ class BallStateEstimator:
       self._gate = (float(np.sqrt(d2)), r, float("nan"))
       return d2 > cfg.outlier_mahalanobis**2
     if self._segment:
-      speed = self._speed(self._segment[-1], obs)
+      last = self._segment[-1]
+      dt = max(obs.t - last.t, 1e-4)
+      speed = float(np.linalg.norm(obs.p_world - last.p_world)) / dt
       self._gate = (float("nan"), np.full(3, np.nan), speed)
       return speed > cfg.max_speed_m_s
     return False
-
-  @staticmethod
-  def _speed(a: BallObservation, b: BallObservation) -> float:
-    """Speed [m/s] needed to move from observation a to observation b."""
-    return float(np.linalg.norm(b.p_world - a.p_world)) / max(abs(b.t - a.t), 1e-4)
 
   def _refit(self) -> None:
     obs = list(self._segment)
@@ -223,8 +213,7 @@ class BallStateEstimator:
         and abs(local[0]) < hx + cfg.hit_edge_margin_m
         and abs(local[1]) < hy + cfg.hit_edge_margin_m
       ):
-        after = cfg.hit_window_s if cfg.hit_window_after_s is None else cfg.hit_window_after_s
-        self._windows.append((float(s) - cfg.hit_window_s, float(s) + after))
+        self._windows.append((float(s) - cfg.hit_window_s, float(s) + cfg.hit_window_s))
         return
 
   def _state(

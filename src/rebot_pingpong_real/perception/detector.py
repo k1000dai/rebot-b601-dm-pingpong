@@ -7,19 +7,10 @@ perception_architecture.md §3. No neural network: two masks are combined.
 
   candidates = (bright AND foreground)                       # normal path
              OR (bright AND no depth AND brighter than bg)   # depth-missing path (§3.3)
-             OR (bright AND no depth AND inside the convex hull of a foreground blob)
-                                                             # holes in the ball
+             OR (bright AND no depth AND touching the normal path)  # holes in the ball
 
-Then: morphology, contours, filters on area / circularity / apparent size.
-
-Per-core candidates (core_candidates): every 8-connected blob of (bright AND
-foreground) pixels whose size fits a ball at its own depth (a "core") also gives one
-candidate on its own: the core plus the bright no-depth pixels inside a disk of the
-expected ball radius around it. This keeps the ball as a candidate when, in the mask
-above, it is merged with the racket / arm it touches, or when its rim has no depth
-(the valid depth of the ball is often only its middle part).
-
-The candidate nearest to the predicted position (gating) is chosen.
+Then: morphology, contours, filters on area / circularity / apparent size, and the
+candidate nearest to the predicted position (gating) is chosen.
 """
 
 from __future__ import annotations
@@ -127,29 +118,21 @@ class BallDetector:
     #   foreground: depth > min range and depth < background - margin
     #               (where the background had no depth: < max range)
     #   depth-missing path: no depth and clearly brighter than the background image
-    #   hole filling: no depth, and inside the convex hull of a foreground blob
-    #               ("hull"), or 8-connected through other no-depth bright pixels to a
-    #               foreground pixel ("connected"). Stereo often fails on parts of the
+    #   hole filling: no depth, but 8-connected (through other no-depth bright pixels)
+    #               to a foreground pixel. Stereo often fails on parts of the
     #               textureless ball (emitter off), which cut holes in its blob and
-    #               spoiled circularity / centroid. "connected" also floods large
-    #               bright no-depth surfaces (the racket face, arm plates) as soon as a
-    #               few noisy foreground pixels touch them, which made ball-sized false
-    #               blobs on the racket; "hull" only fills inside each blob's outline.
+    #               spoiled circularity / centroid. Bright no-depth spots on the arm
+    #               that touch no foreground are NOT admitted by this rule.
     bright = ir >= cfg.brightness_threshold
     idx = np.flatnonzero(bright)
     d = depth.ravel()[idx]
     fg = (d > self._min_raw) & (d < self._fg_below_raw.ravel()[idx])
     keep = fg.copy()
-    no_depth = d == 0
     if cfg.depth_missing_path:
+      no_depth = d == 0
       keep |= no_depth & (ir.ravel()[idx] >= self._dm_ir_min.ravel()[idx])
       if cfg.fill_depth_holes and fg.any() and no_depth.any():
-        if cfg.fill_depth_holes_mode == "connected":
-          keep |= no_depth & self._touches_foreground(idx, fg | no_depth, fg, depth.shape)
-        elif cfg.fill_depth_holes_mode == "hull":
-          keep |= no_depth & self._inside_hulls(idx, fg, depth.shape)
-        else:
-          raise ValueError(f"Unknown fill_depth_holes_mode {cfg.fill_depth_holes_mode!r}")
+        keep |= no_depth & self._touches_foreground(idx, fg | no_depth, fg, depth.shape)
     mask_u8 = np.zeros(depth.shape, np.uint8)
     mask_u8.ravel()[idx[keep]] = 1
 
@@ -181,8 +164,6 @@ class BallDetector:
       else:
         candidates.append(det)
         self.debug.candidates.append(c)
-    if cfg.core_candidates and fg.any():
-      self._add_core_candidates(idx, fg, no_depth & cfg.depth_missing_path, depth, frame.depth_scale, candidates)
 
     if not candidates:
       return None
@@ -190,93 +171,6 @@ class BallDetector:
     if chosen is not None:
       chosen.n_candidates = len(candidates)
     return chosen
-
-  @staticmethod
-  def _inside_hulls(idx: np.ndarray, fg: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
-    """For each pixel idx[i]: is it inside the convex hull of an 8-connected blob of
-    the foreground pixels idx[fg]? (Only the bounding box of the foreground is used.)"""
-    ys, xs = np.divmod(idx, shape[1])
-    fy, fx = ys[fg], xs[fg]
-    y0, x0 = fy.min(), fx.min()
-    roi = np.zeros((fy.max() - y0 + 1, fx.max() - x0 + 1), np.uint8)
-    roi[fy - y0, fx - x0] = 1
-    contours, _ = cv2.findContours(roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    hull = np.zeros_like(roi)
-    cv2.fillPoly(hull, [cv2.convexHull(c) for c in contours], 1)
-    ry, rx = ys - y0, xs - x0
-    inside = (ry >= 0) & (rx >= 0) & (ry < roi.shape[0]) & (rx < roi.shape[1])
-    out = np.zeros(idx.shape, bool)
-    out[inside] = hull[ry[inside], rx[inside]] > 0
-    return out
-
-  def _add_core_candidates(
-    self,
-    idx: np.ndarray,
-    fg: np.ndarray,
-    fill: np.ndarray,
-    depth_raw: np.ndarray,
-    depth_scale: float,
-    candidates: list[Detection2D],
-  ) -> None:
-    """Add one candidate per ball-sized core (see the module docstring).
-
-    A core of area A at median depth z (expected ball radius r = f * R / z in pixels)
-    is used if core_min_frac * pi r^2 <= A <= core_max_frac * pi r^2: smaller ones
-    are noise, larger ones are the arm / a person. Its candidate is (core OR fill
-    pixels) inside the disk of radius core_disk_scale * r around the core centroid.
-    A candidate whose center is within r of an existing candidate is dropped (the
-    ball was already found by the normal mask).
-    """
-    cfg = self.cfg
-    W, H = depth_raw.shape[1], depth_raw.shape[0]
-    ys, xs = np.divmod(idx, W)
-    fy, fx = ys[fg], xs[fg]
-    pad = int(np.ceil(cfg.core_disk_scale * self.expected_diameter_px(cfg.min_range_m) / 2)) + 1
-    y0, x0 = max(0, int(fy.min()) - pad), max(0, int(fx.min()) - pad)
-    y1, x1 = min(H, int(fy.max()) + pad + 1), min(W, int(fx.max()) + pad + 1)
-    core = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    core[fy - y0, fx - x0] = 1
-    n, lab, stats, cent = cv2.connectedComponentsWithStats(core, connectivity=8)
-    if n <= 1:
-      return
-    other = np.zeros_like(core)
-    oy, ox = ys[fill] - y0, xs[fill] - x0
-    ok = (oy >= 0) & (ox >= 0) & (oy < core.shape[0]) & (ox < core.shape[1])
-    other[oy[ok], ox[ok]] = 1
-    half_d = 0.5 * self.cfg.ball_diameter_m
-    found = 0
-    for k in np.argsort(-stats[1:, cv2.CC_STAT_AREA]) + 1:
-      area = int(stats[k, cv2.CC_STAT_AREA])
-      if area < cfg.min_area_px // 2 or found >= cfg.core_max_candidates:
-        break
-      bx, by, bw, bh = (int(v) for v in stats[k, :4])
-      sub = lab[by : by + bh, bx : bx + bw] == k
-      z = float(np.median(depth_raw[y0 + by : y0 + by + bh, x0 + bx : x0 + bx + bw][sub])) * depth_scale
-      r = self.intr.fx * half_d / max(z, 1e-3)
-      if not (cfg.core_min_frac * np.pi * r * r <= area <= cfg.core_max_frac * np.pi * r * r):
-        continue
-      cu, cv_ = float(cent[k][0]) + x0, float(cent[k][1]) + y0
-      if any(np.hypot(c.u - cu, c.v - cv_) < r for c in candidates):
-        continue
-      found += 1
-      rr = cfg.core_disk_scale * r + 1.0
-      ax0, ay0 = max(0, int(cent[k][0] - rr)), max(0, int(cent[k][1] - rr))
-      ax1, ay1 = min(core.shape[1], int(cent[k][0] + rr) + 2), min(core.shape[0], int(cent[k][1] + rr) + 2)
-      m = ((lab[ay0:ay1, ax0:ax1] == k) | (other[ay0:ay1, ax0:ax1] > 0)).astype(np.uint8)
-      disk = np.zeros_like(m)
-      cv2.circle(disk, (int(round(cent[k][0])) - ax0, int(round(cent[k][1])) - ay0), int(round(rr)), 1, -1)
-      m &= disk
-      m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, self._k_close)
-      cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE, offset=(x0 + ax0, y0 + ay0))
-      if not cs:
-        continue
-      c = max(cs, key=cv2.contourArea)
-      det, reason = self._evaluate(c, depth_raw, depth_scale)
-      if det is None:
-        self.debug.rejected.append((c, "core_" + reason))
-      else:
-        candidates.append(det)
-        self.debug.candidates.append(c)
 
   @staticmethod
   def _touches_foreground(
