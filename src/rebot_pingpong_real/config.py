@@ -151,7 +151,11 @@ class EstimatorCfg:
   hit_confirm_count: int = 2
   """Consecutive outliers needed to confirm a hit (or an anomaly)."""
   hit_window_s: float = 0.05
-  """A hit candidate opens the window [t - w, t + w]."""
+  """A hit candidate at time t opens the window [t - w, t + w_after]."""
+  hit_window_after_s: float | None = None
+  """w_after of the hit window (None = hit_window_s). The ball is often lost while it
+  touches the racket (merged with it in the mask), so its first observation after the
+  hit can come after t + hit_window_s and the hit became an anomaly."""
   hit_normal_margin_m: float = 0.02
   hit_edge_margin_m: float = 0.01
   racket_half_extent_m: tuple[float, float] = (0.0595, 0.055)

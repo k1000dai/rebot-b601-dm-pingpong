@@ -223,7 +223,8 @@ class BallStateEstimator:
         and abs(local[0]) < hx + cfg.hit_edge_margin_m
         and abs(local[1]) < hy + cfg.hit_edge_margin_m
       ):
-        self._windows.append((float(s) - cfg.hit_window_s, float(s) + cfg.hit_window_s))
+        after = cfg.hit_window_s if cfg.hit_window_after_s is None else cfg.hit_window_after_s
+        self._windows.append((float(s) - cfg.hit_window_s, float(s) + after))
         return
 
   def _state(

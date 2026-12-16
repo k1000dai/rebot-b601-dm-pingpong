@@ -61,7 +61,8 @@ estimator:                   # M4：放物線フィットとヒット検出（§
   max_speed_m_s: 8.0
   prefit_outlier_restart: true  # フィット前（n_min 未満）に速度で外れた点が来たら、ヒット・anomaly 判定をせずその点から区間をやり直す
   hit_confirm_count: 2
-  hit_window_s: 0.05
+  hit_window_s: 0.05         # ヒット窓：予測した接触時刻のこの時間前から
+  hit_window_after_s: 0.10   # この時間後まで（接触中はボールを見失うことがあり、跳ね返りの最初の観測が遅れる）
   hit_normal_margin_m: 0.02
   hit_edge_margin_m: 0.01
   racket_half_extent_m: [0.0595, 0.055]
