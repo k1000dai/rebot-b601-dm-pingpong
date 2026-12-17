@@ -11,8 +11,10 @@ HOME, held by the PD controller (with gravity compensation as in the base task).
 from __future__ import annotations
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 
 from rebot_pingpong.robots.rebot_b601_dm_constants import REBOT_B601_DM_ACTION_SCALE
+from rebot_pingpong.tasks import mdp as pingpong_mdp
 from rebot_pingpong.tasks.pingpong_env_cfg import rebot_b601_dm_pingpong_env_cfg
 
 WRIST_JOINTS: tuple[str, ...] = ("joint4", "joint5", "joint6")
@@ -94,6 +96,21 @@ def rebot_b601_dm_pingpong_wrist_dr_env_cfg(play: bool = False) -> ManagerBasedR
     act.post_hit_drop_steps = (3, 5)  # 33..56 ms at 90 Hz
     # Bounce direction scatter: velocity turned by |N(0, 5 deg)| after each hit.
     act.bounce_dir_std_deg = 5.0
+    # Optional curriculum for that std (off by default; turn on from the command line
+    # with --env.curriculum.bounce-dir-std.params.enabled True, see
+    # scripts/train_wrist_dr_curriculum.sh). When on, it overrides bounce_dir_std_deg.
+    cfg.curriculum["bounce_dir_std"] = CurriculumTermCfg(
+      func=pingpong_mdp.bounce_dir_std_curriculum,
+      params={
+        "enabled": False,
+        "action_name": "joint_pos",
+        "start_deg": 0.0,
+        "end_deg": 10.0,
+        "start_iter": 500,
+        "end_iter": 2500,
+        "steps_per_iter": 32,  # = num_steps_per_env of the PPO runner (rl_cfg.py)
+      },
+    )
     ball = cfg.observations["actor"].terms["ball_state_camera"].params
     ball.update(
       latency_range=(0.010, 0.040), pos_bias_std=0.03, pos_noise_std=0.03, vel_noise_std=0.3

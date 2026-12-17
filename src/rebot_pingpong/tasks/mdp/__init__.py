@@ -2,6 +2,7 @@ from rebot_pingpong.tasks.mdp.actions import (
   CameraTriggeredJointPositionAction,
   CameraTriggeredJointPositionActionCfg,
 )
+from rebot_pingpong.tasks.mdp.curriculums import bounce_dir_std_curriculum
 from rebot_pingpong.tasks.mdp.events import (
   randomize_air_density,
   randomize_ball_restitution,
@@ -44,6 +45,7 @@ __all__ = [
   "ball_pos_rel_paddle",
   "ball_state_camera",
   "ball_xy_centering_reward",
+  "bounce_dir_std_curriculum",
   "bounce_contact_bonus",
   "paddle_home_anchor_reward",
   "paddle_lin_vel_base",

@@ -42,7 +42,9 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
 
   frame_drop_burst_stay: float = 0.0
   """Probability that the frame after a dropped frame is dropped too (Markov chain;
-  mean burst length 1 / (1 - stay)). Only with ``frame_drop_rate_range``."""
+  mean burst length 1 / (1 - stay)); the long-run drop rate stays the episode's rate.
+  0 = independent drops. Only with ``frame_drop_rate_range``. (Before 2026-12-17 this
+  was silently capped at the episode's drop rate, so drops never came in bursts.)"""
 
   post_hit_drop_steps: tuple[int, int] | None = None
   """If set, after each hit (ball moving down -> up within ``post_hit_radius`` of the
@@ -159,9 +161,9 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._bounce_mix_probs = torch.tensor(
       cfg.bounce_dir_std_mix_probs if mix else (), dtype=torch.float32, device=env.device
     )
-    self._scatter = cfg.bounce_dir_std_deg > 0.0 or bool(mix)
-    self._detect_hits = cfg.post_hit_drop_steps is not None or self._scatter
-    self._paddle_site_id = self._entity.find_sites(cfg.paddle_site)[0][0] if self._detect_hits else 0
+    # Hits are always detected: bounce_dir_std_deg may be raised during training by a
+    # curriculum term (bounce_dir_std_curriculum), even if it starts at 0.
+    self._paddle_site_id = self._entity.find_sites(cfg.paddle_site)[0][0]
     self._ramp = self._processed_actions.clone()
     self._max_speed = None
     if cfg.max_target_speed_rad_s is not None:
@@ -258,9 +260,13 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     dropped = None
     if self.cfg.frame_drop_rate_range is not None:
       # Two-state Markov chain with stationary drop rate r and P(drop | drop) = stay.
-      stay = torch.minimum(
-        torch.full_like(self._drop_rate, self.cfg.frame_drop_burst_stay), self._drop_rate
-      ) if self.cfg.frame_drop_burst_stay > 0.0 else self._drop_rate
+      # burst_stay 0: independent drops (stay = r). The start probability below keeps
+      # the long-run rate at r for any stay (valid while it is <= 1, i.e. r <= 0.5).
+      stay = (
+        torch.full_like(self._drop_rate, self.cfg.frame_drop_burst_stay)
+        if self.cfg.frame_drop_burst_stay > 0.0
+        else self._drop_rate
+      )
       start = torch.clamp(self._drop_rate * (1.0 - stay) / (1.0 - self._drop_rate).clamp(min=1e-6), max=1.0)
       p = torch.where(self._dropped_last, stay, start)
       dropped = torch.rand(n, device=dev) < p
@@ -269,18 +275,17 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       self._dropped_last = dropped
     elif self.cfg.frame_drop_prob > 0.0:
       dropped = torch.rand(n, device=dev) < self.cfg.frame_drop_prob
-    hit = None
-    if self._detect_hits:
-      ball = self._env.scene[self.cfg.ball_name]
-      vz = ball.data.root_link_lin_vel_w[:, 2]
-      paddle = self._entity.data.site_pos_w[:, self._paddle_site_id]
-      near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
-      hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
-      self._last_ball_vz = vz.clone()
-      if self._scatter and bool(hit.any()):
-        self._scatter_bounce(ball, hit.nonzero(as_tuple=True)[0])
+    # Hit detection (see __init__).
+    ball = self._env.scene[self.cfg.ball_name]
+    vz = ball.data.root_link_lin_vel_w[:, 2]
+    paddle = self._entity.data.site_pos_w[:, self._paddle_site_id]
+    near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
+    hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
+    self._last_ball_vz = vz.clone()
+    scatter = self.cfg.bounce_dir_std_deg > 0.0 or self._bounce_mix_std.numel() > 0
+    if scatter and bool(hit.any()):
+      self._scatter_bounce(ball, hit.nonzero(as_tuple=True)[0])
     if self.cfg.post_hit_drop_steps is not None:
-      assert hit is not None
       lo, hi = self.cfg.post_hit_drop_steps
       n_new = torch.randint(lo, hi + 1, (n,), device=dev)
       self._post_hit_left = torch.where(hit, n_new, self._post_hit_left)
