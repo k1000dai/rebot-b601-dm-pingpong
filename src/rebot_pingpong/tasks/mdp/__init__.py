@@ -8,6 +8,7 @@ from rebot_pingpong.tasks.mdp.events import (
   randomize_paddle_mount,
   reset_ball_above_paddle,
 )
+from rebot_pingpong.tasks.mdp.metrics import ball_hit_count
 from rebot_pingpong.tasks.mdp.observations import (
   ball_lin_vel_base,
   ball_pos_rel_paddle,
@@ -37,6 +38,7 @@ __all__ = [
   "alive_bonus",
   "ball_bounce_height_reward",
   "ball_dropped",
+  "ball_hit_count",
   "ball_lin_vel_base",
   "ball_out_of_bounds",
   "ball_pos_rel_paddle",

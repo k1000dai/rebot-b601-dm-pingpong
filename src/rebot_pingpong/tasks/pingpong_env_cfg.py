@@ -5,6 +5,7 @@ from __future__ import annotations
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -290,7 +291,7 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     ),
     "action_rate_l2": RewardTermCfg(
       func=velocity_mdp.action_rate_l2,
-      weight=-0.01,
+      weight=-0.05,
     ),
     # Small target corrections the real arm cannot execute (static friction).
     # Uses the fitted deadbands when actuator_correction_json is set.
@@ -332,6 +333,17 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     ),
   }
 
+  # Logged only (TensorBoard: Episode_Metrics/<name>), not part of the reward.
+  metrics = {
+    # Hits per episode (sum over the episode), averaged over the episodes that
+    # ended in each training iteration.
+    "hits_per_episode": MetricsTermCfg(
+      func=pingpong_mdp.ball_hit_count,
+      reduce="sum",
+      params={"ball_name": "ball", "asset_cfg": paddle_site_cfg},
+    ),
+  }
+
   cfg = ManagerBasedRlEnvCfg(
     scene=SceneCfg(
       terrain=TerrainEntityCfg(terrain_type="plane"),
@@ -349,6 +361,7 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     events=events,
     rewards=rewards,
     terminations=terminations,
+    metrics=metrics,
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,
       entity_name="robot",
