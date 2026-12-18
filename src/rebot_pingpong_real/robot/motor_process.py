@@ -182,6 +182,7 @@ class MotorProcess:
     self.n_brake_loops = np.zeros(6, int)
     self.peak_speed = np.zeros(6)
     self._parent_pid = os.getppid()
+    self.settle_tau: np.ndarray | None = None
     self.gravity = None
     if args.gravity_compensation:
       if self.cfg.mode != "mit":
@@ -261,6 +262,8 @@ class MotorProcess:
     # g(q) at the latest measured angles (one loop old, like the simulated
     # gravcomp that uses the current state).
     tau_ff = None if self.gravity is None else self.gravity(self.q) + self.gravity_bias
+    if self.settle_tau is not None:
+      tau_ff = self.settle_tau if tau_ff is None else tau_ff + self.settle_tau
     self.bus.send(self._brake(target), tau_ff)
 
   def _io(self, t_loop: float) -> bool:
@@ -307,6 +310,36 @@ class MotorProcess:
       if stop_on_shutdown and (self._should_stop()):
         return False
       self._sleep_until_next(t)
+
+  def _settle_at_home(self) -> bool:
+    """Real arm only: break the static friction of joints that stopped short of HOME."""
+    c = self.cfg
+    if c.home_settle_max_nm is None or not isinstance(self.bus, MotorbridgeBus):
+      return True
+    from rebot_pingpong_real.robot.home_settle import HomeSettler
+
+    st = HomeSettler(c.home_settle_max_nm, c.home_settle_ki, np.radians(c.home_settle_tol_deg),
+                     c.home_settle_timeout_s, c.home_settle_ramp_off_s)
+    if not st.enabled:
+      return True
+    err0 = np.degrees(self.target - self.q)
+    print(f"[motor] settling at HOME (friction breakaway); error [deg] {np.round(err0, 2).tolist()}", flush=True)
+    self.settle_tau = np.zeros(6)
+    t_prev = now()
+    try:
+      while not st.finished:
+        t = now()
+        self.settle_tau = st.update(self.q, self.target, t - t_prev)
+        t_prev = t
+        if not self._io(t):
+          return False
+        if self._should_stop():
+          return False
+        self._sleep_until_next(t)
+    finally:
+      self.settle_tau = None
+    print(f"[motor] settled; error [deg] {np.round(np.degrees(self.target - self.q), 2).tolist()}", flush=True)
+    return True
 
   def _soft_disable(self) -> None:
     """Release MIT holding torque gradually after reaching the rest pose."""
@@ -395,6 +428,8 @@ class MotorProcess:
     self.enabled = True
     self._set_status(MotorStatus.HOMING)
     if not self._run_trajectory(self.home, stop_on_shutdown=True):
+      return
+    if not self._settle_at_home():
       return
     self._set_status(MotorStatus.READY)
 

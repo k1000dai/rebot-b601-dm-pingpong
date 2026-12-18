@@ -167,6 +167,10 @@ uv run python scripts/calibrate_home_gravity.py run --check --measure-s 3 --i-un
 
 joint1〜3 に残っている誤差は摩擦の分です。joint1 は鉛直軸まわりなので面の傾きには効かず、joint2 と joint3 の誤差はピッチ方向でほぼ打ち消し合います。
 
+### 3.4.1 HOME に着いたときの摩擦の解消（`home_settle_*`）
+
+joint1 は片側 約 0.66 Nm の静止摩擦で、HOME から ±0.8° 手前に止まります（2026-12-18 に、正側から +0.82°、負側から −0.86°、平均 −0.02° で確認。ゼロ点や重さの誤差ではなく摩擦）。バイアスでは直らないので、HOME に着いたあと、誤差に比例した追加トルクをゆっくり増やして動かし、動いたら 0 に戻します（`robot/home_settle.py`）。設定は `configs/real_robot.yaml` の `motors.home_settle_*` です（`home_settle_max_nm` が 0 の関節は何もしない。既定は joint1 のみ 1.2 Nm）。`run_real.py` の起動時（HOMING のあと）と、上の `run --check` で働きます。`run --check` で joint1 の誤差が −0.82° → +0.08° になることを確認済みです。
+
 ### 3.5 摩擦の分をさらに減らしたいとき
 
 摩擦による誤差（joint2 で ±1.4° など）は、一定トルクの補正では消えません。kp = 45 Nm/rad に対して静止摩擦が約 1 Nm あるためで、

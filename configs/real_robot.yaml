@@ -118,17 +118,21 @@ motors:
   # 関節とモータの対応。q_motor = direction * q_joint + offset_rad
   # direction / offset_rad は scripts/check_joints.py で必ず確認すること
   joints:
-    - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: "4340P", direction: 1, offset_rad: 0.0}
+    - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: "4340P", direction: 1, offset_rad: 0.1490}
     - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: "4340P", direction: 1, offset_rad: 0.0}
     - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: "4340P", direction: 1, offset_rad: 0.0}
     - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", direction: 1, offset_rad: -0.10}
     - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", direction: 1, offset_rad: 0.0}
-    - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", direction: 1, offset_rad: 0.0}
+    - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", direction: 1, offset_rad: -0.0566}
   loop_hz: 500.0             # モータ通信のループ周期（6軸でどこまで出るかは要計測）
   poll_feedback: false
   watchdog_timeout_s: 0.05   # 方策の指令がこれだけ途切れたら、その場で止める
   feedback_timeout_s: 0.05
-  max_target_step_rad: 0.5   # 1回の指令で目標が動ける上限（安全装置）
+  # 1回の指令で目標が動ける上限 [rad]（安全装置）。sim で方策を回した実測（logs/safety_check/、
+  # scripts/measure_sim_joint_speed.py）では、手首方策が 1 指令で最大 1.42 rad（joint3）、全関節方策が
+  # 最大 0.90 rad 動かす（p99.9 でも 0.6 rad）。0.5 だと正常な打球まで切って sim とずれるので、
+  # 方策の取りうる最大（目標は HOME±0.8 → 1 指令の最大 1.6）に合わせた。暴走は下の範囲制限と速度ブレーキで止める。
+  max_target_step_rad: 1.6
   # 関節速度の上限 [rad/s]（実測の速度で判定）。超えた関節は目標を今の角度に置き換え、
   # kd の減速と重力補償だけにする（押すのをやめる）。下回ったらすぐ方策の目標に戻る。
   # 初期値は sim の正常動作の最大値（scripts/measure_sim_joint_speed.py、
@@ -139,16 +143,24 @@ motors:
   joint_limit_margin_rad: 0.05
   # 目標角を HOME ± この範囲 [rad] に制限する（関節ごと）。誤検出などで方策が暴走しても
   # 腕が HOME 付近から出ないようにする。null = 関節の可動限界だけ。
-  # 手首だけのトントン（Bounce-Wrist）は joint1〜3 が HOME 固定、手首は学習時に ±0.8 で
-  # 切っているので、この値では動きは変わらない。腕全体を使う方策は肩・肘に大きな目標を
-  # 出すので、この制限で動きが変わる（その方策を試すときは値を見直すこと）。
-  max_target_from_home_rad: [0.35, 0.5, 0.5, 0.9, 0.9, 0.9]
+  # 学習時に目標は HOME ± 0.8 で切っている（sim の実測：手首方策は joint3〜6 が ±0.8 まで、
+  # 全関節方策は 6 関節とも ±0.8 まで使う）。0.85 は学習の範囲を切らず、それ以上の暴走だけ止める。
+  # 以前の [0.35, 0.5, 0.5, 0.9, 0.9, 0.9] は joint3（手首方策）と joint1〜3（全関節方策）の正常な動きを切っていた。
+  max_target_from_home_rad: [0.85, 0.85, 0.85, 0.85, 0.85, 0.85]
   # モータへ送る目標角の速さの上限 [rad/s]（関節ごと）。毎ループ、方策の目標へこの速さ以下で近づける。
   # 学習時に上限を入れたモデル（Bounce-Wrist-Slow など）は params/env.yaml の値と小さい方を使う。
   # null = 学習時の値だけ（それもなければ上限なし）
   max_target_speed_rad_s: null
   startup_limit_tolerance_rad: 0.2
   homing_speed_rad_s: 0.3
+  # HOME に着いたとき、静止摩擦で手前に止まった関節を動かすための追加トルク [Nm] の上限（関節ごと）。
+  # 0 = その関節は何もしない。joint1 は片側 0.66 Nm の摩擦で HOME から ±0.8° 手前に止まる
+  # （バイアスでは直らない）。誤差に比例して追加トルクをゆっくり増やし、動き出したら 0 に戻す。実機のみ。
+  home_settle_max_nm: [1.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+  home_settle_ki: 20.0         # [Nm/(rad s)]
+  home_settle_tol_deg: 0.1
+  home_settle_timeout_s: 8.0
+  home_settle_ramp_off_s: 0.5
   rest_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # 終了時に戻る姿勢（折りたたみ）。null = HOME（脱力で腕が倒れる）
   soft_disable_duration_s: 2.0       # MIT時はこの時間をかけて保持ゲインを下げてから脱力する
   soft_disable_min_gain_scale: 0.05  # 脱力直前の kp / kd の割合。0 にすると最後に急に脱力する

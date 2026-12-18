@@ -1,5 +1,8 @@
 # よく使うコマンド集（実機まわり）
-
+メモ
+- joint3あたりで定常誤差が大きい
+- ラケット面がどうしてもずれる
+- 打ったあとに毎回戻ろうとしてて本質的ではない。（動きもガタついてる）
 ## 目次
 
 - [0. つながっているカメラを確認する](#0-つながっているカメラを確認する)
@@ -107,6 +110,19 @@ uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrins
 - 本番と同じ 848×480 の映像に、ロボットの原点（base）と HOME 姿勢のラケット（黄色の四角）が重なって出る
 - **画面をクリック**すると、その点のロボット座標が出る。定規で測った位置と **1 cm 以内**なら合格
 - `s`：スクリーンショット保存、`q`：終了
+
+**実機のアームも HOME 姿勢にして確かめる**（`--move-home`）：
+
+```bash
+sudo chmod 666 /dev/ttyACM0   # USB2CAN の権限（必要なら）
+uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml \
+    --move-home --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt
+```
+
+- 起動するとアームが **HOME へゆっくり動き**、`q` で終了するまで HOME を保持します。**アームが動くので周りを空けてから実行**
+- `q`（または Ctrl+C）で `rest_pose` に戻り、脱力してから終了します
+- 黄色の四角と実際のラケットが重なるかを目で確かめられます
+- `--checkpoint` は PD ゲインの取得用。省略すると現在のコードから読むので起動が遅くなります
 
 ### 1-4. 2台目のカメラも使うとき
 
@@ -382,6 +398,7 @@ uv run python scripts/run_real.py \
 | `--log-dir <フォルダ>` | ログの保存先（既定 `logs/real/<日時>/`） |
 | `--aux-serial <番号>` | 2台目のカメラのシリアル（`--aux-extrinsics` とセットで使う） |
 | `--aux-extrinsics <.yaml>` | 2台目のカメラのキャリブレーション結果 |
+| `--hold-home` | 方策を一度も動かさず、アームを HOME に保持する（知覚・ログは通常どおり動く） |
 | `--config <.yaml>` | 設定ファイル（既定 `configs/real_robot.yaml`） |
 
 ### 3-3. よく使う組み合わせ
@@ -416,6 +433,19 @@ uv run python scripts/run_real.py \
 ```
 
 `--record` を付けると、2台目の録画も `camera_aux.db3` に保存されます。
+
+**④ ロボットに HOME 姿勢を取らせるだけ（方策は動かさない）**
+
+```bash
+uv run python scripts/run_real.py \
+    --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt \
+    --extrinsics configs/extrinsics.yaml --hold-home
+```
+
+- 起動 → HOME へゆっくり移動 → 背景撮影の Enter →「HOLD-HOME」の Enter を押すと、HOME のまま保持されます
+- **Ctrl+C で終了**（`rest_pose` に戻ってから脱力）
+- ラケットを HOME に置いたまま録画したいときは `--record` を足す。水準器でラケット面の傾きを見るときにも使えます
+- `--checkpoint` と `--extrinsics` は必須です（HOME だけを取る専用スクリプトはありません）
 
 ### 3-4. 実行後：ログ・動画・CSV
 

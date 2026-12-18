@@ -43,6 +43,9 @@ def main() -> None:
     description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
   )
   ap.add_argument("--checkpoint", required=True, type=Path)
+  ap.add_argument("--task", default=TASK_ID,
+                  help="Task id of the run (e.g. Mjlab-PingPong-Bounce-Wrist-DR2-Rebot-B601-DM, "
+                       "Mjlab-PingPong-Bounce-AllJoints-DR2-Rebot-B601-DM)")
   ap.add_argument("--num-envs", type=int, default=256)
   ap.add_argument("--seconds", type=float, default=30.0, help="Simulated time per env.")
   ap.add_argument("--start-s", type=float, default=0.1,
@@ -66,14 +69,14 @@ def main() -> None:
 
   device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
   torch.manual_seed(args.seed)
-  env_cfg = load_env_cfg(TASK_ID, play=args.play_cfg)
-  agent_cfg = load_rl_cfg(TASK_ID)
+  env_cfg = load_env_cfg(args.task, play=args.play_cfg)
+  agent_cfg = load_rl_cfg(args.task)
   env_cfg.scene.num_envs = args.num_envs
   env_cfg.seed = args.seed
   env = RslRlVecEnvWrapper(
     ManagerBasedRlEnv(cfg=env_cfg, device=device), clip_actions=agent_cfg.clip_actions
   )
-  runner_cls = load_runner_cls(TASK_ID) or MjlabOnPolicyRunner
+  runner_cls = load_runner_cls(args.task) or MjlabOnPolicyRunner
   runner = runner_cls(env, asdict(agent_cfg), device=device)
   runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True, map_location=device)
   policy = runner.get_inference_policy(device=device)
@@ -189,6 +192,17 @@ def main() -> None:
                                           "all_p999": np.percentile(d, 99.9, axis=0)}
       for row, v in (("max", d.max(0)), ("p999", np.percentile(d, 99.9, axis=0))):
         print(f"  {key:6s} W={w:<3d} {row:9s}" + "".join(f"{u:9.3f}" for u in v))
+
+  # Range of the target / measured angle around HOME (to compare with the real-robot clips
+  # motors.max_target_from_home_rad and the joint limits).
+  print("\nangle relative to HOME [rad]: signed min / max, and 99.9th percentile of |.|")
+  for key in ("target", "q"):
+    x = torch.stack(step_rec[key]).numpy().reshape(-1, len(JOINTS)) - home
+    results[f"{key}_from_home_rad"] = {
+      "min": x.min(0), "max": x.max(0), "abs_p999": np.percentile(np.abs(x), 99.9, axis=0),
+      "abs_max": np.abs(x).max(0)}
+    for row, v in (("min", x.min(0)), ("max", x.max(0)), ("|.| p99.9", np.percentile(np.abs(x), 99.9, axis=0))):
+      print(f"  {key:6s} {row:10s}" + "".join(f"{u:9.3f}" for u in v))
 
   vmax = results["target_speed_rad_s"]["all_max"]
   limit = np.ceil(vmax * args.margin * 10.0) / 10.0  # round up to 0.1 rad/s

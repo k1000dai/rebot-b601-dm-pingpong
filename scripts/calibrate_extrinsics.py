@@ -10,6 +10,8 @@ Steps (details: docs/calibration_guide.md):
   4. check    overlay the world frame / board / HOME paddle on the live image at the
               operating resolution; click a pixel to print its world coordinates
        uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml
+     add --move-home [--checkpoint model_XXXX.pt] to also move the real arm to HOME while checking
+     (returns to rest_pose and releases on quit)
 
 The mono (left imager) stream is used: it is the camera the perception uses, and its
 pixels are the depth pixels. The IR projector stays OFF (its dots would disturb the
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -193,6 +196,114 @@ def cmd_capture(args) -> None:
 # ---------------------------------------------------------------------- check
 
 
+def _home_arm_process(cfg, checkpoint, home, ready, stop, failed) -> None:
+  """Child process: MIT-mode loop of calibrate_home_gravity.py (same gains / gravity feed-forward as
+  run_real.py). Moves to HOME, holds until ``stop``, then rest_pose -> soft release.
+
+  Runs in its own process so that camera / GUI work in the parent cannot starve the ~200 Hz loop
+  (a thread there gave 'stale feedback' errors)."""
+  import calibrate_home_gravity as chg
+  from rebot_pingpong_real.robot.kinematics import ArmKinematics
+
+  m = cfg.motors
+  kin = ArmKinematics()
+  spec = chg.load_gains(checkpoint)
+  kp = np.asarray(m.mit_kp, float) if m.mit_kp is not None else spec.stiffness.copy()
+  kd = np.asarray(m.mit_kd, float) if m.mit_kd is not None else spec.damping.copy()
+  bias = np.zeros(6) if m.gravity_bias_nm is None else np.asarray(m.gravity_bias_nm, float)
+  arm = chg.Arm(m, kp, kd, bool(spec.gravity_compensation), bias, log_n=1)
+
+  # A single late / missing feedback is retried; only a long run of them (or a motor fault) aborts.
+  raw_step, bad = arm.step, [0]
+
+  def step() -> None:
+    try:
+      raw_step()
+      bad[0] = 0
+    except RuntimeError as ex:
+      msg = str(ex)
+      if (msg.startswith("stale feedback") or msg.startswith("no feedback")) and bad[0] < 10:
+        bad[0] += 1
+        print(f"[check] arm: {msg} (retry {bad[0]}/10)")
+        return
+      raise
+
+  arm.step = step
+  try:
+    arm.bus.open()
+    q0 = arm.bus.wait_feedback(1.0).q
+    tol = m.startup_limit_tolerance_rad
+    if np.any((q0 < kin.lower - tol) | (q0 > kin.upper + tol)):
+      raise RuntimeError(f"Start angles outside the limits: {np.round(q0, 3).tolist()}. "
+                         "Motors NOT enabled. Check scripts/check_joints.py.")
+    arm.q = q0.copy()
+    arm.target = np.clip(q0, kin.lower + m.joint_limit_margin_rad, kin.upper - m.joint_limit_margin_rad)
+    arm.bus.enable()
+    arm.enabled = True
+  except Exception as ex:
+    print(f"[check] arm start ERROR: {ex}")
+    failed.set()
+    ready.set()
+    try:
+      arm.bus.close()
+    except Exception:
+      pass
+    return
+  ready.set()
+  try:
+    print("[check] moving the arm to HOME ...")
+    arm.move(home, m.homing_speed_rad_s)
+    print("[check] arm at HOME (held until you quit)")
+    while not stop.is_set():
+      arm.step()
+  except Exception as ex:
+    print(f"[check] arm ERROR: {ex}")
+  finally:
+    try:
+      rest = np.asarray(m.rest_pose, float) if m.rest_pose else home
+      print("[check] moving the arm to the rest pose ...")
+      bad[0] = 0
+      arm.move(rest, m.homing_speed_rad_s)
+    except Exception as ex:
+      print(f"[check] could not reach the rest pose: {ex}")
+    arm.soft_release()
+    print("[check] motors disabled")
+    try:
+      arm.bus.close()
+    except Exception:
+      pass
+
+
+class HomeHolder:
+  """Moves the real arm to HOME in a child process and holds it until stop()."""
+
+  def __init__(self, cfg, checkpoint: Path | None, home: np.ndarray):
+    import multiprocessing as mp
+
+    m = cfg.motors
+    if m.backend != "motorbridge" or m.mode != "mit":
+      raise SystemExit("--move-home needs motors.backend: motorbridge and motors.mode: mit")
+    ctx = mp.get_context("spawn")
+    self._ready, self._stop, self._failed = ctx.Event(), ctx.Event(), ctx.Event()
+    self._proc = ctx.Process(target=_home_arm_process,
+                             args=(cfg, checkpoint, np.asarray(home, float), self._ready, self._stop, self._failed),
+                             daemon=True)
+
+  def start(self) -> None:
+    self._proc.start()
+    if not self._ready.wait(timeout=120.0) or self._failed.is_set():
+      self._stop.set()
+      self._proc.join(timeout=5.0)
+      raise SystemExit("Could not start the arm (see the messages above). Motors NOT moved.")
+
+  def stop(self) -> None:
+    self._stop.set()
+    self._proc.join(timeout=60.0)
+    if self._proc.is_alive():
+      print("[check] WARNING: the arm process did not finish; terminating it")
+      self._proc.terminate()
+
+
 def cmd_check(args) -> None:
   cfg = load_config(args.config)
   extr = Extrinsics.load(args.extrinsics)
@@ -212,9 +323,19 @@ def cmd_check(args) -> None:
   paddle_corners = [paddle.pos + paddle.R @ np.array([sx * hx, sy * hy, 0.0])
                     for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
 
+  holder = None
+  if args.move_home:
+    holder = HomeHolder(cfg, args.checkpoint, home)
+    holder.start()
+
   cc = _camera_cfg(args, cfg.camera.width, cfg.camera.height, cfg.camera.fps)
   cam = RealSenseCamera(cc)
-  cam.start()
+  try:
+    cam.start()
+  except BaseException:
+    if holder is not None:
+      holder.stop()
+    raise
   K = cam.intrinsics.camera_matrix()
   clicked: list[tuple[int, int]] = []
   cv2.namedWindow(WIN)
@@ -283,6 +404,8 @@ def cmd_check(args) -> None:
   finally:
     cam.stop()
     cv2.destroyAllWindows()
+    if holder is not None:
+      holder.stop()
 
 
 # ---------------------------------------------------------------------- main
@@ -327,6 +450,12 @@ def main() -> None:
   k.add_argument("--home", type=float, nargs=6, default=None, help="Joint angles of the drawn paddle [rad]")
   k.add_argument("--manual-exposure", action="store_true")
   k.add_argument("--no-visual-preset", action="store_true")
+  k.add_argument("--move-home", action="store_true",
+                 help="Move the real arm to HOME (slowly) while checking; on quit it returns to rest_pose "
+                      "and releases. Moves the arm!")
+  k.add_argument("--checkpoint", type=Path, default=None,
+                 help="With --move-home: model_XXXX.pt of a training run (for the PD gains). "
+                      "Default: read the gains from the current code (slow)")
 
   args = ap.parse_args()
   if args.cmd == "capture" and args.no_window:

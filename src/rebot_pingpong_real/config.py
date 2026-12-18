@@ -304,6 +304,14 @@ class MotorCfg:
   startup_limit_tolerance_rad: float = 0.2
   """At start, a joint this far outside its limit means the zero/direction is wrong."""
   homing_speed_rad_s: float = 0.3
+  home_settle_max_nm: list[float] | None = None
+  """Per joint: max extra torque [Nm] used to break static friction when arriving at HOME
+  (robot/home_settle.py). 0 = off for that joint. None = off. Real arm only."""
+  home_settle_ki: float = 20.0
+  """Growth of the extra torque per error [Nm / (rad s)]."""
+  home_settle_tol_deg: float = 0.1
+  home_settle_timeout_s: float = 8.0
+  home_settle_ramp_off_s: float = 0.5
   rest_pose: list[float] | None = None
   """Pose to move to before the motors are disabled at the end. None = HOME."""
   soft_disable_duration_s: float = 2.0

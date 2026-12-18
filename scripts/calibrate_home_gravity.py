@@ -136,6 +136,27 @@ class Arm:
       if done:
         return
 
+  def settle_at_home(self, home):
+    """Same friction breakaway as the motor process (motors.home_settle_*)."""
+    c = self.cfg
+    if c.home_settle_max_nm is None:
+      return
+    from rebot_pingpong_real.robot.home_settle import HomeSettler
+
+    st = HomeSettler(c.home_settle_max_nm, c.home_settle_ki, np.radians(c.home_settle_tol_deg),
+                     c.home_settle_timeout_s, c.home_settle_ramp_off_s)
+    if not st.enabled:
+      return
+    print(f"[calib] settling at HOME; error {fmt(np.degrees(home - self.q))} deg")
+    base = self.bias.copy()
+    try:
+      while not st.finished:
+        self.bias = base + st.update(self.q, home, self.period)
+        self.step()
+    finally:
+      self.bias = base
+    print(f"[calib] settled; error {fmt(np.degrees(home - self.q))} deg")
+
   def hold(self, seconds):
     t_end = time.monotonic() + seconds
     qs = []
@@ -226,7 +247,8 @@ def cmd_run(args) -> None:
     print(f"[calib] enabled. moving to HOME at {m.homing_speed_rad_s} rad/s ...")
     arm.move(home, m.homing_speed_rad_s)
     if args.check:
-      # Like run_real.py: come to HOME once from the start pose, hold, report.
+      # Like run_real.py: come to HOME once from the start pose, settle, hold, report.
+      arm.settle_at_home(home)
       arm.hold(args.settle_s)
       qm = arm.hold(args.measure_s).mean(0)
       r = tilt_report(kin, qm)
