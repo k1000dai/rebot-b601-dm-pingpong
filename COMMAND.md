@@ -534,6 +534,32 @@ uv run play <タスク名> --checkpoint-file logs/rsl_rl/<実験名>/<run>/model
     --video True --video-length 1350
 ```
 
+```bash
+uv run hard Mjlab-PingPong-Bounce-Wrist-DR-Rebot-B601-DM --checkpoint-file logs/rsl_rl/<実験名>/<run>/model_<番号>.pt
+```
+
+#### チェックポイントごとの play のタスク名
+
+`uv run play` には、そのチェックポイントを学習したときと同じ「動かす関節」と「方策の形（MLP / GRU）」のタスクを指定します。合わないタスクを指定すると、行動の次元やネットワークの形が違うので読み込みに失敗するか、正しく動きません。
+
+| チェックポイントの場所（`logs/rsl_rl/` の下） | 中身 | play のタスク名 | 学習時の乱れを入れたまま見るとき（TrainView） |
+|---|---|---|---|
+| `rebot_b601_dm_pingpong_wrist_dr_curriculum/` | 従来の Wrist-DR、MLP（joint3〜6） | `Mjlab-PingPong-Bounce-Wrist-DR-Rebot-B601-DM` | `Mjlab-PingPong-Bounce-Wrist-DR-TrainView-Rebot-B601-DM` |
+| `rebot_b601_dm_pingpong_wrist_dr_curriculum_recurrent/` | 従来の Wrist-DR、GRU（joint3〜6） | `Mjlab-PingPong-Bounce-Wrist-DR-Recurrent-Rebot-B601-DM` | なし |
+| `rebot_b601_dm_pingpong_wrist_dr2/` | DR2、手首のみ（joint3〜6）、MLP。`dr2ft-bounce20` のファインチューニング版も同じ | `Mjlab-PingPong-Bounce-Wrist-DR2-Rebot-B601-DM` | `Mjlab-PingPong-Bounce-Wrist-DR2-TrainView-Rebot-B601-DM` |
+| `rebot_b601_dm_pingpong_all_joints_dr2/` | DR2、全関節（joint1〜6）、MLP。`dr2ft-bounce20` のファインチューニング版も同じ | `Mjlab-PingPong-Bounce-AllJoints-DR2-Rebot-B601-DM` | `Mjlab-PingPong-Bounce-AllJoints-DR2-TrainView-Rebot-B601-DM` |
+
+例（DR2・全関節・0.22 m）：
+
+```bash
+uv run play Mjlab-PingPong-Bounce-AllJoints-DR2-Rebot-B601-DM \
+    --checkpoint-file logs/rsl_rl/rebot_b601_dm_pingpong_all_joints_dr2/2026-12-18_10-33-45_20261218-dr2-all_all_height0.22/model_4999.pt
+```
+
+- **play ではランダム化がすべて切れます。** 学習時の条件で見たいときは TrainView のタスクを使います（[docs/env_conditions_20261218.md](docs/env_conditions_20261218.md) の §4）。条件は環境変数 `VIEW_*` で変えられます。
+- **目標の高さは play の見た目に影響しません。** 目標の高さ（0.22 / 0.40 m）は報酬にしか使わないので、どちらの run も同じタスク名で再生できます。
+- **GRU はファイル名から判断できません。** GRU かどうかは、run の `params/agent.yaml` に `class_name: RNNModel` があるかで確かめられます。
+
 ### 5-2. ランダム化と罰則の強さをコマンドラインで変える
 
 学習スクリプトは、環境の設定をそのままコマンドライン引数として受け付けます。そのため、コードを書き換えなくても次の値を変えられます。

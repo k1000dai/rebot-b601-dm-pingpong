@@ -47,3 +47,37 @@ def rebot_b601_dm_pingpong_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
     num_steps_per_env=32,
     max_iterations=3_000,
   )
+
+
+# Recurrent actor (2026-12-17). Why:
+# - What the policy must adapt to is constant within an episode but unobservable in a
+#   single frame: the paddle tilt in the gripper (the actor only sees the nominal
+#   paddle), the camera's ball position bias, the latency. A memory lets the actor
+#   infer them from how the past bounces went (implicit system identification).
+# - GRU rather than LSTM: one state tensor (simpler hidden state handling on the
+#   robot: reset / carry a single array), ~25 % fewer weights, and in our experience
+#   at least as stable with PPO on short horizons.
+# - 1 layer x 256: the quantities to infer are a handful of numbers (2 tilt angles,
+#   3 bias components, latency), so depth is not needed; 256 is the rsl_rl default and
+#   keeps the step cost on the robot CPU well below 1 ms (see benchmark_policy.py).
+# - The MLP head after the GRU keeps the baseline's (256, 256, 128) so that the
+#   comparison with the MLP policy changes only the memory.
+# - The critic stays an MLP: it sees the true paddle / ball state (asymmetric
+#   actor-critic), so it needs no memory to estimate the value.
+RECURRENT_RNN_TYPE = "gru"
+RECURRENT_RNN_HIDDEN_DIM = 256
+RECURRENT_RNN_NUM_LAYERS = 1
+
+
+def make_recurrent(
+  cfg: RslRlOnPolicyRunnerCfg,
+  rnn_type: str = RECURRENT_RNN_TYPE,
+  rnn_hidden_dim: int = RECURRENT_RNN_HIDDEN_DIM,
+  rnn_num_layers: int = RECURRENT_RNN_NUM_LAYERS,
+) -> RslRlOnPolicyRunnerCfg:
+  """Turn the actor of a PPO runner config into rsl_rl's RNNModel (in place)."""
+  cfg.actor.class_name = "RNNModel"
+  cfg.actor.rnn_type = rnn_type
+  cfg.actor.rnn_hidden_dim = rnn_hidden_dim
+  cfg.actor.rnn_num_layers = rnn_num_layers
+  return cfg

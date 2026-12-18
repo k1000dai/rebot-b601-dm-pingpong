@@ -167,3 +167,125 @@ def rebot_b601_dm_pingpong_wrist_slow_env_cfg(play: bool = False) -> ManagerBase
   }
   act.max_target_speed_rad_s = {name: WRIST_SLOW_MAX_TARGET_SPEED_RAD_S for name in WRIST_JOINTS}
   return cfg
+
+
+
+# Wrist DR2: the conditions decided on 2026-12-18 (docs/env_conditions_20261218.md).
+DR2_POS_BIAS_STD_M: float = 0.01
+"""Episode-constant ball position offset per axis (calibration error) [m]."""
+DR2_POS_NOISE_STD_M: float = 0.005
+"""Detection error of a single frame per axis (white) [m]; position and velocity
+are then estimated from these detections by the real estimator's parabola fit."""
+DR2_FIT_N_MAX: int = 15
+"""Detections per fit (configs/real_robot.yaml estimator.n_max)."""
+DR2_FIT_N_MIN: int = 3
+"""Detections a segment needs before its fit is valid (estimator.n_min)."""
+DR2_BOUNCE_HEIGHT_M: float = 0.22
+"""Target bounce height above the paddle of ball_bounce_height (the base task's)."""
+
+
+def rebot_b601_dm_pingpong_wrist_dr2_env_cfg(
+  play: bool = False, bounce_height: float = DR2_BOUNCE_HEIGHT_M, all_joints: bool = False
+) -> ManagerBasedRlEnvCfg:
+  """Wrist DR with small ball errors and no paddle mount tilt.
+
+  Changes from rebot_b601_dm_pingpong_wrist_dr_env_cfg (training only; play mode is
+  the same noise-free play environment):
+
+  - Ball state from the real estimator's logic (ball_state_camera fit_n_max): each
+    non-dropped frame is a detection with bias 1 cm (per episode; was 3 cm) and
+    white noise 0.5 cm per frame, and position / velocity are the least-squares
+    parabola fit (known gravity) over the last 15 detections of the segment; a hit
+    starts a new segment, valid after 3 detections (target held until then). No
+    separate velocity noise. (The old lumped 3 cm AR(1) fit noise alone cut the
+    hits of the best wrist DR policy from 38 to 4.6 per 15 s episode,
+    docs/recurrent_policy_report_20261218.md section 0.1.)
+  - hold_obs_on_frame_drop on (the fit needs the drop decision before the
+    observations; an MLP is unaffected).
+  - Paddle mount tilt: 0 for now. An MLP has no memory and can only tolerate an
+    episode-constant error, not correct it (docs/env_conditions_20261218.md).
+  - Frame drops 10 % every episode (burst stay 0.3) as in the curriculum runs;
+    post-hit blind 3..5 steps, latency 10..40 ms and the bounce direction scatter
+    (curriculum, see scripts/train_wrist_dr2.sh) as in wrist DR.
+  - action_rate_l2 weight -0.5 (the best of -0.05 / -0.1 / -0.5 on 2026-12-18).
+  - bounce_height: target of the ball_bounce_height reward (default 0.22 m).
+  - all_joints: move joint1-6 (action scale 0.5 each as in the base task) instead
+    of joint3-6, every target clipped to HOME +- WRIST_TARGET_HALF_RANGE_RAD (the
+    real runner applies the clip from params/env.yaml). Everything else the same.
+  """
+  cfg = rebot_b601_dm_pingpong_wrist_dr_env_cfg(play=play)
+  if all_joints:
+    act = cfg.actions["joint_pos"]
+    act.scale = dict(REBOT_B601_DM_ACTION_SCALE)
+    home = cfg.scene.entities["robot"].init_state.joint_pos
+    act.clip = {
+      name: (home[name] - WRIST_TARGET_HALF_RANGE_RAD, home[name] + WRIST_TARGET_HALF_RANGE_RAD)
+      for name in REBOT_B601_DM_ACTION_SCALE
+    }
+  cfg.rewards["ball_bounce_height"].params["target_height"] = bounce_height
+  cfg.rewards["action_rate_l2"].weight = -0.5
+  if not play:
+    act = cfg.actions["joint_pos"]
+    act.frame_drop_rate_range = (0.1, 0.1)
+    act.frame_drop_burst_stay = 0.3
+    act.hold_obs_on_frame_drop = True
+    cfg.events["paddle_mount"].params["tilt_std_deg"] = 0.0
+    ball = cfg.observations["actor"].terms["ball_state_camera"].params
+    ball.update(
+      pos_bias_std=DR2_POS_BIAS_STD_M,
+      pos_noise_std=DR2_POS_NOISE_STD_M,
+      vel_noise_std=0.0,
+      pos_vel_noise_corr=0.0,
+      fit_n_max=DR2_FIT_N_MAX,
+      fit_n_min=DR2_FIT_N_MIN,
+    )
+  return cfg
+
+
+def rebot_b601_dm_pingpong_wrist_dr_train_view_env_cfg(
+  base: ManagerBasedRlEnvCfg | None = None,
+) -> ManagerBasedRlEnvCfg:
+  """Wrist DR training conditions, for watching with `uv run play`.
+
+  Play mode normally turns every disturbance off. This config keeps the training
+  environment (rebot_b601_dm_pingpong_wrist_dr_env_cfg(play=False)) with the settings
+  at the end of scripts/train_wrist_dr_curriculum.sh (= the "train" condition of
+  scripts/eval_policy_robustness.py): frame drops 10 % (burst stay 0.3), post-hit blind
+  3..5 steps, bounce direction std 10 deg, paddle mount tilt std 5 deg, ball error
+  (bias 3 cm, fit noise 3 cm / 0.3 m/s, latency 10..40 ms), observation corruption.
+  Episodes end after 15 s as in training.
+
+  With base = rebot_b601_dm_pingpong_wrist_dr2_env_cfg(play=False) the wrist DR2
+  defaults are kept instead (only the bounce scatter is fixed at VIEW_BOUNCE_DEG).
+
+  Each disturbance can be changed through an environment variable read when the
+  task is registered (so set it on the play command line), for example
+    VIEW_POS_NOISE=0 uv run play Mjlab-PingPong-Bounce-Wrist-DR-TrainView-Rebot-B601-DM ...
+  VIEW_DROP (rate), VIEW_BURST_STAY, VIEW_BLIND (0 = off), VIEW_BOUNCE_DEG,
+  VIEW_TILT_DEG (mount tilt std), VIEW_POS_BIAS [m], VIEW_POS_NOISE [m],
+  VIEW_VEL_NOISE [m/s], VIEW_LATENCY_MAX [s] (min stays 10 ms).
+  """
+  import os
+
+  def f(name: str, default: float) -> float:
+    return float(os.environ.get(name, default))
+
+  # base: a training (play=False) config, by default the wrist DR one.
+  cfg = base if base is not None else rebot_b601_dm_pingpong_wrist_dr_env_cfg(play=False)
+  act = cfg.actions["joint_pos"]
+  drop = f("VIEW_DROP", 0.1)
+  act.frame_drop_rate_range = (drop, drop)
+  act.frame_drop_burst_stay = f("VIEW_BURST_STAY", 0.3)
+  if f("VIEW_BLIND", 1.0) == 0.0:
+    act.post_hit_drop_steps = None
+  act.bounce_dir_std_deg = f("VIEW_BOUNCE_DEG", 10.0)
+  cfg.curriculum.pop("bounce_dir_std", None)  # fixed std, no iteration counter in play
+  mount = cfg.events["paddle_mount"].params
+  mount["tilt_std_deg"] = f("VIEW_TILT_DEG", mount["tilt_std_deg"])
+  ball = cfg.observations["actor"].terms["ball_state_camera"].params
+  ball["pos_bias_std"] = f("VIEW_POS_BIAS", ball["pos_bias_std"])
+  ball["pos_noise_std"] = f("VIEW_POS_NOISE", ball["pos_noise_std"])
+  ball["vel_noise_std"] = f("VIEW_VEL_NOISE", ball["vel_noise_std"])  # not with the fit
+  lat_min, lat_max = ball["latency_range"]
+  ball["latency_range"] = (lat_min, max(lat_min, f("VIEW_LATENCY_MAX", lat_max)))
+  return cfg

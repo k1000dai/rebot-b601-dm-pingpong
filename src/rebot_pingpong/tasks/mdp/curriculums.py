@@ -29,8 +29,9 @@ def bounce_dir_std_curriculum(
   ``--env.actions.joint-pos.bounce-dir-std-deg`` keeps working.
 
   The iteration is estimated as ``env.common_step_counter / steps_per_iter``
-  (``steps_per_iter`` = the runner's ``num_steps_per_env``). ``common_step_counter``
-  starts at 0 in every training process, so a resumed run restarts the schedule.
+  (``steps_per_iter`` = the runner's ``num_steps_per_env``). mjlab's runner saves
+  ``common_step_counter`` in checkpoints and restores it on resume, so the schedule
+  counts total iterations (a run resumed from model_4999.pt continues at ~5000).
   mjlab calls this on every reset (almost every step with thousands of envs).
   A bounce scatter mixture (``bounce_dir_std_mix_deg``) takes precedence over the
   value set here.

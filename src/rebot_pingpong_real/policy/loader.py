@@ -9,8 +9,10 @@ A training run directory looks like this (mjlab + rsl_rl):
 
 From the checkpoint only the actor is used:
   observation (33) -> normalizer (mean/std saved in the .pt) -> MLP -> action (6)
-The actor is rebuilt with rsl_rl's own class (MLPModel) from agent.yaml, so the
-forward pass is exactly the one used in training. The action is the mean of the
+The actor is rebuilt with rsl_rl's own class (MLPModel, or RNNModel for a recurrent
+actor) from agent.yaml, so the forward pass is exactly the one used in training. A
+recurrent actor keeps its hidden state between calls: one call = one policy step, and
+``reset()`` must be called when an episode starts. The action is the mean of the
 Gaussian (no exploration noise on the robot).
 
 From env.yaml we read what the real robot must reproduce: the order of the actor
@@ -274,6 +276,8 @@ class TrainedPolicy:
     self.iteration = ckpt.get("iter")
     if "obs_normalizer._mean" in sd:
       self.obs_dim = int(sd["obs_normalizer._mean"].shape[-1])
+    elif "rnn.rnn.weight_ih_l0" in sd:  # recurrent actor: the GRU/LSTM takes the obs
+      self.obs_dim = int(sd["rnn.rnn.weight_ih_l0"].shape[1])
     else:
       self.obs_dim = int(sd["mlp.0.weight"].shape[1])
     self.num_actions = len(self.spec.action_scale)
@@ -286,8 +290,6 @@ class TrainedPolicy:
     if actor_cfg.get("rnn_type") is None:
       for k in ("rnn_type", "rnn_hidden_dim", "rnn_num_layers"):
         actor_cfg.pop(k, None)
-    else:
-      raise NotImplementedError("Recurrent policies are not supported here.")
     if "distribution_cfg" in actor_cfg:
       actor_cfg["distribution_cfg"] = dict(actor_cfg["distribution_cfg"])
     if "hidden_dims" in actor_cfg:
@@ -297,15 +299,25 @@ class TrainedPolicy:
     self.model = cls(dummy, self.spec.obs_groups, "actor", self.num_actions, **actor_cfg)
     self.model.load_state_dict(sd, strict=True)
     self.model.to(self.device).eval()
+    self.is_recurrent = bool(getattr(self.model, "is_recurrent", False))
+    """Recurrent (GRU / LSTM) actor: the hidden state is kept inside the model and
+    advanced by every call. Call reset() when an episode starts (the policy takes
+    over from HOME), as training starts every episode from a zero state."""
     self._obs = torch.zeros(1, self.obs_dim, device=self.device)
     self.warmup()
 
+  def reset(self) -> None:
+    """Start a new episode: zero the recurrent hidden state (no-op for an MLP)."""
+    self.model.reset()
+
   def warmup(self, n: int = 50) -> None:
     """The first calls are slow (~200 ms: torch / CUDA lazy initialization). Run them
-    before the robot depends on the policy, or the motor watchdog trips."""
+    before the robot depends on the policy, or the motor watchdog trips.
+    The hidden state of a recurrent actor is zeroed afterwards."""
     x = np.zeros(self.obs_dim, np.float32)
     for _ in range(n):
       self(x)
+    self.reset()
 
   @torch.inference_mode()
   def __call__(self, obs: np.ndarray) -> np.ndarray:

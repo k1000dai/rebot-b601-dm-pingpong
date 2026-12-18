@@ -151,6 +151,13 @@ class RealRobotRunner:
     self.policy = TrainedPolicy(checkpoint, cfg.policy.device, cfg.policy.num_threads)
     print(f"[runner] checkpoint {checkpoint} (iteration {self.policy.iteration})")
     print("[runner] training spec " + self.policy.spec.summary())
+    if self.policy.is_recurrent:
+      print(
+        "[runner] recurrent actor: hidden state reset at every policy start. It advances "
+        "only on frames where the policy runs (in training it advances every 1/90 s, "
+        "dropped frames included); keep control.predict_max_s > 0 so that missed "
+        "detections still run the policy on the predicted ball."
+      )
     self.builder = ObservationBuilder(self.policy.spec)
     if self.builder.dim != self.policy.obs_dim:
       raise ValueError(f"Observation size {self.builder.dim} != policy input {self.policy.obs_dim}")
@@ -296,6 +303,7 @@ class RealRobotRunner:
         dummy = pipe.estimator.update(0.0, None)  # an invalid BallState
         dummy.pos, dummy.vel = p.pos + 0.2, np.zeros(3)
         self.policy(self.builder.build(js[1], js[2], p, dummy, np.zeros(len(self.home))))
+      self.policy.reset()  # recurrent actor: forget the warm-up inputs
       pipe.estimator.reset()
       print("[runner] background ready.")
       if aux is not None:
@@ -362,6 +370,9 @@ class RealRobotRunner:
           why = "returning to HOME" if ramp is not None else self.gate.start_reason(ball, q, dq)
           if why is None:
             active, last_action = True, np.zeros_like(last_action)
+            # New episode: a recurrent actor starts from a zero hidden state, as in
+            # training (every episode starts at HOME with last action 0).
+            self.policy.reset()
             print(f"[runner] ball in start zone: policy ON (segment {ball.segment_id})")
           else:
             gate_msg = why

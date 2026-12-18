@@ -81,6 +81,18 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   bounce_dir_std_mix_probs: tuple[float, ...] = ()
   """Probabilities of ``bounce_dir_std_mix_deg`` (same length, sum 1)."""
 
+  hold_obs_on_frame_drop: bool = False
+  """If True, whether a frame is dropped (random drop or post-hit blind step) is
+  decided *before* the observations of that policy step are computed (right after the
+  previous step's physics; same random draws and hit detection, only earlier), and
+  ``ball_state_camera`` then repeats the last seen ball state on dropped frames
+  instead of showing the new one. Without it, the policy is still evaluated on the
+  fresh camera observation of a dropped frame and only its action is discarded: an
+  MLP is unaffected, but a recurrent actor folds into its hidden state ball
+  information the real robot never gets (no valid detection on that frame, in
+  particular right after a hit). False (default) keeps the original behavior
+  bit for bit (added 2026-12-18)."""
+
   post_hit_radius: float = 0.08
   """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
 
@@ -147,6 +159,14 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._dropped_last = torch.zeros(n, dtype=torch.bool, device=dev)
     self._post_hit_left = torch.zeros(n, dtype=torch.long, device=dev)
     self._last_ball_vz = torch.zeros(n, device=dev)
+    # hold_obs_on_frame_drop: drop decision of the coming policy step, made when its
+    # observations are computed (see frame_dropped_now()).
+    self._pending_drop: torch.Tensor | None = None
+    self._pending_valid = False
+    # Hits found by the latest _decide_drop() (read by the ball fit estimator of
+    # ball_state_camera), and extra holds it requests for the coming step.
+    self._hit_last = torch.zeros(n, dtype=torch.bool, device=dev)
+    self._extra_hold: torch.Tensor | None = None
     mix = cfg.bounce_dir_std_mix_deg
     if mix:
       if cfg.bounce_dir_std_deg > 0.0:
@@ -250,12 +270,59 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     new_v = speed * (torch.cos(tilt) * u + torch.sin(tilt) * d)
     qvel[env_ids.unsqueeze(-1), lin_adr.unsqueeze(0)] = new_v
 
+  def frame_dropped_now(self) -> torch.Tensor | None:
+    """(B,) bool: is the frame of the coming policy step dropped? Only with
+    ``hold_obs_on_frame_drop`` (else None). Decided once per policy step, on the
+    first call (from the observation term, after the previous step's physics);
+    process_actions() then applies that same decision."""
+    if not self.cfg.hold_obs_on_frame_drop:
+      return None
+    if not self._pending_valid:
+      self._pending_drop = self._decide_drop()
+      self._pending_valid = True
+    return self._pending_drop
+
+  def hit_now(self) -> torch.Tensor | None:
+    """(B,) bool: was a hit detected for the coming policy step (by the same
+    decision as frame_dropped_now())? Only with ``hold_obs_on_frame_drop``."""
+    if self.frame_dropped_now() is None:
+      return None
+    return self._hit_last
+
+  def request_hold(self, mask: torch.Tensor) -> None:
+    """Hold the target (discard the action) of the coming policy step where ``mask``
+    is True, on top of the frame drops. Used by ball_state_camera's fit estimator
+    when the ball state is not valid (as the real runner holds its target)."""
+    self._extra_hold = mask.clone()
+
   def process_actions(self, actions: torch.Tensor) -> None:
     # Target that the motors hold right now (set during the previous step).
     applied_target = self._processed_actions.clone()
     applied_raw = self._raw_actions.clone()
     super().process_actions(actions)
 
+    if self.cfg.hold_obs_on_frame_drop and self._pending_valid:
+      dropped = self._pending_drop
+    else:
+      dropped = self._decide_drop()
+    self._pending_valid = False
+    if self._extra_hold is not None:
+      dropped = self._extra_hold if dropped is None else (dropped | self._extra_hold)
+      self._extra_hold = None
+    if dropped is not None:
+      self._raw_actions[dropped] = applied_raw[dropped]
+      self._processed_actions[dropped] = applied_target[dropped]
+
+    self._prev_target = applied_target
+    self._delay = torch.randint(
+      0, self.cfg.max_trigger_delay_substeps + 1, (self.num_envs,), device=self.device
+    )
+    self._substep = 0
+
+  def _decide_drop(self) -> torch.Tensor | None:
+    """Draw this step's frame drops, detect hits (bounce scatter, post-hit blind steps).
+
+    Returns the (B,) bool drop mask, or None when no drop model is on."""
     n, dev = self.num_envs, self.device
     dropped = None
     if self.cfg.frame_drop_rate_range is not None:
@@ -282,6 +349,7 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     near = torch.norm(ball.data.root_link_pos_w - paddle, dim=-1) < self.cfg.post_hit_radius
     hit = near & (self._last_ball_vz < 0.0) & (vz > 0.0) & (self._env.episode_length_buf > 0)
     self._last_ball_vz = vz.clone()
+    self._hit_last = hit
     scatter = self.cfg.bounce_dir_std_deg > 0.0 or self._bounce_mix_std.numel() > 0
     if scatter and bool(hit.any()):
       self._scatter_bounce(ball, hit.nonzero(as_tuple=True)[0])
@@ -292,15 +360,7 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
       blind = self._post_hit_left > 0
       self._post_hit_left = torch.clamp(self._post_hit_left - 1, min=0)
       dropped = blind if dropped is None else (dropped | blind)
-    if dropped is not None:
-      self._raw_actions[dropped] = applied_raw[dropped]
-      self._processed_actions[dropped] = applied_target[dropped]
-
-    self._prev_target = applied_target
-    self._delay = torch.randint(
-      0, self.cfg.max_trigger_delay_substeps + 1, (n,), device=dev
-    )
-    self._substep = 0
+    return dropped
 
   def apply_actions(self) -> None:
     # Called once per physics substep: switch to the new target after the delay.
@@ -363,6 +423,11 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._ramp[env_ids] = default[env_ids]
     self._post_hit_left[env_ids] = 0
     self._last_ball_vz[env_ids] = 0.0
+    self._hit_last[env_ids] = False
+    if self._extra_hold is not None:
+      self._extra_hold[env_ids] = False
+    if self._pending_valid and self._pending_drop is not None:
+      self._pending_drop[env_ids] = False  # a new episode never drops its first frame
     if self.cfg.frame_drop_rate_range is not None:
       lo, hi = self.cfg.frame_drop_rate_range
       k = self._drop_rate[env_ids].shape[0]

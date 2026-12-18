@@ -275,7 +275,7 @@ def rebot_b601_dm_pingpong_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     ),
     "paddle_home_anchor": RewardTermCfg(
       func=pingpong_mdp.paddle_home_anchor_reward,
-      weight=0.5,
+      weight=0.3,
       params={
         "home_pos": HOME_PADDLE_CENTER_POS,
         "std": 0.15,
