@@ -202,7 +202,7 @@ class ControlCfg:
   """Start: the ball moves down (a ball still in the hand or tossed up does not count)."""
   start_max_speed_xy_m_s: float = 0.5
   """Start: horizontal ball speed (sim spawn: <= 0.16 m/s per axis)."""
-  start_max_joint_err_rad: float = 0.10
+  start_max_joint_err_rad: float | list[float] = 0.10
   """Start: every joint is this close to HOME (sim reset: HOME +- 0.05 rad)."""
   start_max_joint_speed_rad_s: float = 0.2
   """Start: the arm is (almost) at rest (sim reset: zero joint velocity)."""

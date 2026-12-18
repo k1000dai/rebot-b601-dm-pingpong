@@ -84,9 +84,12 @@ class PolicyGate:
     v_xy = float(np.linalg.norm(ball.vel[:2]))
     if v_xy > c.start_max_speed_xy_m_s:
       return f"ball horizontal speed {v_xy:.2f} m/s (start <= {c.start_max_speed_xy_m_s:.2f})"
-    err = float(np.max(np.abs(q - self.home_q)))
-    if err > c.start_max_joint_err_rad:
-      return f"arm {err:.3f} rad from HOME (start <= {c.start_max_joint_err_rad:.3f})"
+    # A number = same limit for all joints, or a list of 6 (per joint).
+    lim = np.broadcast_to(np.asarray(c.start_max_joint_err_rad, float), (6,))
+    err_j = np.abs(q - self.home_q)
+    if np.any(err_j > lim):
+      j = int(np.argmax(err_j - lim))
+      return f"joint{j + 1} {err_j[j]:.3f} rad from HOME (start <= {lim[j]:.3f})"
     spd = float(np.max(np.abs(dq)))
     if spd > c.start_max_joint_speed_rad_s:
       return f"arm moving {spd:.2f} rad/s (start <= {c.start_max_joint_speed_rad_s:.2f})"

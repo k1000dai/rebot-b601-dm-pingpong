@@ -87,7 +87,9 @@ control:
   start_min_valid_frames: 3        # 同じ軌道でこのフレーム数続けて有効なら開始（一瞬の誤検出では始めない）
   start_require_falling: true      # ボールが落下中であること（手に持っている・投げ上げ中は×）
   start_max_speed_xy_m_s: 0.5      # ボールの水平速度（sim は各軸 0.16 m/s 以下）
-  start_max_joint_err_rad: 0.10    # 全関節が HOME からこの範囲内（sim は ±0.05 rad）
+  # 各関節が HOME からこの範囲内（数字1つなら全関節共通、6個なら関節ごと。sim は ±0.05 rad）。
+  # joint6 は摩擦と重力バイアスのずれで HOME から +0.104 rad に止まる（実機）ため 0.12 にしている。
+  start_max_joint_err_rad: [0.10, 0.10, 0.10, 0.10, 0.10, 0.12]
   start_max_joint_speed_rad_s: 0.2 # 腕がほぼ止まっていること
   # 停止：方策の実行中にボールがこれ以上離れたら、方策を止めて HOME へ戻す（sim は 45 cm で終了）
   stop_xy_m: 0.30
@@ -113,7 +115,7 @@ motors:
   mit_kd_max: 5.0
   # 重力補償 g(q) に足す関節ごとの一定トルク [Nm]。実機の重さがモデルと違うと HOME で沈んで
   # ラケットが傾くのを直す。scripts/calibrate_home_gravity.py で測る（README_real_calib.md）。null = 0
-  gravity_bias_nm: [0.000, 0.288, 0.330, 0.416, 0.025, 0.524]
+  gravity_bias_nm: [0.063, 0.290, 0.391, 0.461, 0.018, 0.011]
   pos_vel_vlim: [5.0, 5.0, 5.0, 3.0, 3.0, 3.0]
   # 関節とモータの対応。q_motor = direction * q_joint + offset_rad
   # direction / offset_rad は scripts/check_joints.py で必ず確認すること
