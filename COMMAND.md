@@ -13,7 +13,7 @@
   - [1-4. 2台目のカメラも使うとき](#1-4-2台目のカメラも使うとき)
 - [2. カメラでボールが取れているかの単体テスト](#2-カメラでボールが取れているかの単体テスト)
   - [2-1. 撮影する](#2-1-撮影する)
-  - [2-2. 解析する](#2-2-解析する)
+  - [2-2. 解析する](#2-2-解析する)この手首方策では HOME のまま動きません。そのため目標角の範囲を 0.1 に絞っています。
   - [2-3. 明るさのしきい値を変える](#2-3-明るさのしきい値を変える)
   - [2-4. 出力される動画の見方](#2-4-出力される動画の見方)
 - [3. 実機でロボットを動かす](#3-実機でロボットを動かす)
@@ -380,7 +380,8 @@ uv run python scripts/check_joints.py
 ```bash
 uv run python scripts/run_real.py \
     --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt \
-    --extrinsics configs/extrinsics.yaml
+    --extrinsics configs/extrinsics.yaml \
+    --record
 ```
 
 起動後の流れ：HOME へゆっくり移動 →「ボールを視野の外に出して Enter」（背景を撮る）→「Enter で開始」→ ボールを落とす → **Ctrl+C で終了**（`rest_pose` に戻ってから脱力）。

@@ -289,6 +289,10 @@ class MotorCfg:
   feed-forward act) until it is below the limit again. None = off. Measure the
   simulated speeds with scripts/measure_sim_joint_speed.py."""
   joint_limit_margin_rad: float = 0.05
+  max_target_from_home_rad_all: list[float] | None = None
+  """Replaces ``max_target_from_home_rad`` when the checkpoint is an all-joints policy
+  (its run directory name has the token 'all', see scripts/run_real.py). A 'wrist'
+  checkpoint keeps ``max_target_from_home_rad``. None = no replacement."""
   max_target_from_home_rad: list[float] | None = None
   """Per joint: targets are kept within HOME +- this [rad] (on top of the joint
   limits). Bounds a runaway policy output (e.g. after a false ball detection) to a

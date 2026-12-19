@@ -187,10 +187,10 @@ camera looks toward  : [ 0.21  0.62 -0.75]  (z component < 0 = looking down)
 
 ## 5. 確かめる（check）
 
-**本番と同じ 848×480** の画像に、計算結果を重ねて表示します。
-
+**本番と同じ 848×480** の画像に、計算結果を重ねて表示します。<br>
+**実機のアームも HOME 姿勢にして確かめる**
 ```bash
-uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml
+uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml --move-home
 ```
 
 画面に出るもの：
@@ -199,17 +199,11 @@ uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrins
 |---|---|
 | 座標軸（赤 x・緑 y・青 z）と「base」 | ロボットのベースの原点に描かれているか |
 | 黄色の四角と「HOME paddle」 | **アームを HOME 姿勢にしたとき**、ラケットの赤い面と重なるか |
-| 緑の丸（検出した角）と紫の × 印（設定から計算した角） | ずれ（画面下の mean / max）が数 px 以内か。大きくずれていれば、手順 3 の測定ミスか、解像度による違い |
+| 緑の丸（検出した角）と紫の × 印（設定から計算した角） | ずれ（画面下の mean / max）が数 px 以内か。大きくずれていuv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml --move-home
+れば、手順 3 の測定ミスか、解像度による違い |
 | マウスでクリックした点の座標 | 深度から計算した世界座標。**定規で測った位置と比べる** |
 
 クリックによる確認がいちばん実用的です。たとえば、机の上の既知の点（ボードの角、ベースの角、HOME 姿勢のラケットの中心）をクリックして、出てきた座標が実際の位置と **1cm 以内**で合うかを見ます。`s` キーで画面を保存できます。
-
-**実機のアームも HOME 姿勢にして確かめたいとき**は `--move-home` を付けます。アームが HOME へゆっくり動き、`q` で終了するまで保持します。終了時は `rest_pose` に戻って脱力します（**アームが動くので、周りを空けてから**）。
-
-```bash
-uv run python scripts/calibrate_extrinsics.py check --extrinsics configs/extrinsics.yaml \
-    --move-home --checkpoint logs/rsl_rl/rebot_b601_dm_pingpong/<run>/model_3000.pt
-```
 
 `--checkpoint` は PD ゲインを読むためのものです（省略すると現在のコードから読むので遅くなります）。モータの設定は `configs/real_robot.yaml` の `motors`（`backend: motorbridge`、`mode: mit`）が必要です。
 
