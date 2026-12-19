@@ -35,6 +35,7 @@ from rebot_pingpong_real.perception.camera import RealSenseCamera
 from rebot_pingpong_real.perception.estimator import RacketPose
 from rebot_pingpong_real.perception.pipeline import PerceptionPipeline
 from rebot_pingpong_real.policy.loader import TrainedPolicy
+from rebot_pingpong_real.policy.lost_ball import LostBallRule
 from rebot_pingpong_real.policy.observation import ObservationBuilder
 from rebot_pingpong_real.robot.kinematics import ArmKinematics
 from rebot_pingpong_real.robot.motor_process import MotorProcessArgs, motor_process_main
@@ -157,6 +158,19 @@ class RealRobotRunner:
         "only on frames where the policy runs (in training it advances every 1/90 s, "
         "dropped frames included); keep control.predict_max_s > 0 so that missed "
         "detections still run the policy on the predicted ball."
+      )
+    spec = self.policy.spec
+    # Frames without a valid ball (policy/lost_ball.py): the rule of the training env
+    # (params/env.yaml), or the former predict_max_s rule for older checkpoints.
+    self.lost_rule = LostBallRule(
+      spec.lost_ball_extrapolate_frames, spec.lost_ball_min_height_m,
+      spec.lost_ball_hold_target, legacy_predict_max_s=cfg.control.predict_max_s,
+    )
+    if self.lost_rule.legacy and cfg.control.predict_max_s > 0:
+      print(
+        f"[runner] NOTE: this checkpoint was trained holding its target on every frame "
+        f"without a valid ball; control.predict_max_s = {cfg.control.predict_max_s} runs it "
+        "on predicted balls instead (set 0 to match the training exactly)."
       )
     self.builder = ObservationBuilder(self.policy.spec)
     if self.builder.dim != self.policy.obs_dim:
@@ -302,7 +316,7 @@ class RealRobotRunner:
         self._racket_pose_at(js[0])
         dummy = pipe.estimator.update(0.0, None)  # an invalid BallState
         dummy.pos, dummy.vel = p.pos + 0.2, np.zeros(3)
-        self.policy(self.builder.build(js[1], js[2], p, dummy, np.zeros(len(self.home))))
+        self.policy(self.builder.build(js[1], js[2], p, dummy, np.zeros(len(self.home)), 0))
       self.policy.reset()  # recurrent actor: forget the warm-up inputs
       pipe.estimator.reset()
       print("[runner] background ready.")
@@ -320,6 +334,8 @@ class RealRobotRunner:
       last_action = np.zeros(len(self.home))
       active = False
       lost_since: float | None = None
+      lost_frames = 0
+      ball_mode = ""
       ramp: tuple[np.ndarray, float] | None = None
       last_gate_msg, last_gate_print = "", 0.0
       n_frames = 0
@@ -373,6 +389,7 @@ class RealRobotRunner:
             # New episode: a recurrent actor starts from a zero hidden state, as in
             # training (every episode starts at HOME with last action 0).
             self.policy.reset()
+            self.lost_rule.reset()
             print(f"[runner] ball in start zone: policy ON (segment {ball.segment_id})")
           else:
             gate_msg = why
@@ -382,31 +399,34 @@ class RealRobotRunner:
               last_gate_msg, last_gate_print = why, t_now
 
         predicted = False
-        if active and not ball.valid:
-          # Missed detection: keep the policy running at the camera rate on the
-          # predicted ball (it was trained at 90 Hz; holding big targets for several
-          # frames made the wrist oscillate on 2026-12-06). Stop predicting at the
-          # paddle surface: a hit there is not in the free-flight fit, so the policy
-          # holds its last target until the ball is seen again (as after a hit in
-          # training).
-          lost_since = lost_since if lost_since is not None else frame.t_capture
-          pr = pipe.estimator.predict(frame.t_capture) if cfg.control.predict_max_s > 0 else None
-          if pr is not None and frame.t_capture - lost_since <= cfg.control.predict_max_s:
-            p_pred, v_pred, _ = pr
-            if p_pred[2] - paddle.pos[2] > 0.02:
-              ball = dataclasses.replace(ball, pos=np.asarray(p_pred), vel=np.asarray(v_pred))
-              predicted = True
-        if active and (ball.valid or predicted):
-          if ball.valid and not predicted:
+        run_now = False
+        ball_mode = ""
+        if active:
+          # Frames without a valid ball state follow the training env's rule
+          # (policy/lost_ball.py): extrapolate the fit for a few frames while the ball
+          # is above the paddle, then hold the target (or run on the frozen state).
+          lb = self.lost_rule.step(
+            ball.valid, ball.pos, ball.vel, frame.t_capture, float(paddle.pos[2]),
+            pipe.estimator.predict,
+          )
+          lost_frames, ball_mode = lb.lost_frames, lb.mode
+          run_now = lb.run_policy
+          if run_now and not ball.valid:
+            ball = dataclasses.replace(ball, pos=np.asarray(lb.pos), vel=np.asarray(lb.vel))
+            predicted = True
+          if ball.valid:
             lost_since = None
-          obs = self.builder.build(q, dq, paddle, ball, last_action)
+        if active and run_now:
+          obs = self.builder.build(q, dq, paddle, ball, last_action, lost_frames)
           t0 = time.perf_counter()
           action = self.policy(obs)
           t_inf_ms = (time.perf_counter() - t0) * 1e3
           last_action = action
           target = self.policy.action_to_target(action)
           ran_policy = True
-        elif active:
+        if active and not ball.valid:
+          # Whatever the lost-ball mode (hold / extrapolated / frozen), stop after
+          # stop_after_lost_s without a valid ball state.
           lost_since = lost_since if lost_since is not None else frame.t_capture
           if frame.t_capture - lost_since > cfg.control.stop_after_lost_s:
             active, ramp = False, (target.copy(), now())
@@ -426,6 +446,7 @@ class RealRobotRunner:
           t_command=t_cmd, command_number=cmd_no,
           detected=ball.detected, valid=ball.valid, segment=ball.segment_id,
           hit=ball.hit_event, anomaly=ball.anomaly_event, active=active, ran_policy=ran_policy, predicted=predicted,
+          lost_frames=lost_frames, ball_mode=ball_mode,
           gate=gate_msg, ball_home_xy=self.gate.xy_dist(ball),
           ball_pos=ball.pos, ball_vel=ball.vel, q=q, dq=dq, paddle_pos=paddle.pos,
           main_obs=res.observation.p_world if res.observation is not None else np.full(3, np.nan),

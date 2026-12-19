@@ -11,6 +11,8 @@ term of src/rebot_pingpong/tasks/pingpong_env_cfg.py (robot base frame = world):
   paddle_normal      +z of the paddle_center site
   paddle_lin_vel     J_pos(q) @ dq at the paddle center
   actions            the last RAW action actually applied (before scale/offset)
+  ball_obs_age       min(frames since the last valid ball state, cap) / cap
+                     (policy/lost_ball.py; cap from env.yaml, 2026-12-19)
 
 The term order comes from the training run's env.yaml (TrainingSpec), and an
 unknown term name is an error.
@@ -36,6 +38,8 @@ class ObsInputs:
   ball: BallState
   last_action: np.ndarray
   default_q: np.ndarray
+  ball_lost_frames: int = 0
+  age_cap_frames: int = 10
 
 
 def _ball_state(x: ObsInputs) -> np.ndarray:
@@ -52,6 +56,7 @@ TERMS: dict[str, tuple[int, Callable[[ObsInputs], np.ndarray]]] = {
   "paddle_normal": (3, lambda x: x.paddle.normal),
   "paddle_lin_vel": (3, lambda x: x.paddle.lin_vel),
   "actions": (6, lambda x: x.last_action),
+  "ball_obs_age": (1, lambda x: np.array([min(max(x.ball_lost_frames, 0), x.age_cap_frames) / x.age_cap_frames])),
 }
 
 
@@ -80,8 +85,12 @@ class ObservationBuilder:
     paddle: PaddleState,
     ball: BallState,
     last_action: np.ndarray,
+    ball_lost_frames: int = 0,
   ) -> np.ndarray:
-    x = ObsInputs(q, dq, paddle, ball, last_action, self.spec.default_joint_pos)
+    x = ObsInputs(
+      q, dq, paddle, ball, last_action, self.spec.default_joint_pos,
+      ball_lost_frames, self.spec.ball_age_cap_frames,
+    )
     parts = []
     for t in self.terms:
       n, fn = TERMS[t.name]

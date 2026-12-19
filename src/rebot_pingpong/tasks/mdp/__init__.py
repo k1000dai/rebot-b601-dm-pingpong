@@ -2,7 +2,7 @@ from rebot_pingpong.tasks.mdp.actions import (
   CameraTriggeredJointPositionAction,
   CameraTriggeredJointPositionActionCfg,
 )
-from rebot_pingpong.tasks.mdp.curriculums import bounce_dir_std_curriculum
+from rebot_pingpong.tasks.mdp.curriculums import action_cfg_linear_curriculum, bounce_dir_std_curriculum
 from rebot_pingpong.tasks.mdp.events import (
   randomize_air_density,
   randomize_ball_restitution,
@@ -12,6 +12,7 @@ from rebot_pingpong.tasks.mdp.events import (
 from rebot_pingpong.tasks.mdp.metrics import ball_hit_count
 from rebot_pingpong.tasks.mdp.observations import (
   ball_lin_vel_base,
+  ball_obs_age,
   ball_pos_rel_paddle,
   ball_state_camera,
   paddle_lin_vel_base,
@@ -36,6 +37,8 @@ from rebot_pingpong.tasks.mdp.terminations import (
 __all__ = [
   "CameraTriggeredJointPositionAction",
   "CameraTriggeredJointPositionActionCfg",
+  "action_cfg_linear_curriculum",
+  "ball_obs_age",
   "alive_bonus",
   "ball_bounce_height_reward",
   "ball_dropped",

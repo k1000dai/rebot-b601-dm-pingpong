@@ -6,6 +6,7 @@ from mjlab.tasks.registry import register_mjlab_task
 from rebot_pingpong.tasks.pingpong_env_cfg import rebot_b601_dm_pingpong_env_cfg
 from rebot_pingpong.tasks.pingpong_wrist_env_cfg import (
   rebot_b601_dm_pingpong_wrist_dr2_env_cfg,
+  rebot_b601_dm_pingpong_wrist_dr3_env_cfg,
   rebot_b601_dm_pingpong_wrist_dr_env_cfg,
   rebot_b601_dm_pingpong_wrist_dr_train_view_env_cfg,
   rebot_b601_dm_pingpong_wrist_env_cfg,
@@ -156,3 +157,34 @@ register_mjlab_task(
   rl_cfg=_wrist_slow_rl_cfg(),
   runner_cls=ManipulationOnPolicyRunner,
 )
+
+
+def _dr3_rl_cfg(experiment: str):
+  cfg = rebot_b601_dm_pingpong_ppo_runner_cfg()
+  cfg.experiment_name = experiment
+  return cfg
+
+
+# Wrist DR3 (2026-12-19): DR2 + stiff wrist gains (zeta 1 at the MIT limits), the
+# link4/link6 hull contact removed, ball occlusion within 5 cm of the paddle, lost-ball
+# extrapolation, ball_obs_age observation. See rebot_b601_dm_pingpong_wrist_dr3_env_cfg
+# and docs/gain_occlusion_report_20261219.md.
+for _joints, _all in (("Wrist", False), ("AllJoints", True)):
+  _exp = "rebot_b601_dm_pingpong_%s_dr3" % ("all_joints" if _all else "wrist")
+  register_mjlab_task(
+    task_id=f"Mjlab-PingPong-Bounce-{_joints}-DR3-Rebot-B601-DM",
+    env_cfg=rebot_b601_dm_pingpong_wrist_dr3_env_cfg(play=False, all_joints=_all),
+    play_env_cfg=rebot_b601_dm_pingpong_wrist_dr3_env_cfg(play=True, all_joints=_all),
+    rl_cfg=_dr3_rl_cfg(_exp),
+    runner_cls=ManipulationOnPolicyRunner,
+  )
+  _view = rebot_b601_dm_pingpong_wrist_dr_train_view_env_cfg(
+    rebot_b601_dm_pingpong_wrist_dr3_env_cfg(play=False, all_joints=_all)
+  )
+  register_mjlab_task(
+    task_id=f"Mjlab-PingPong-Bounce-{_joints}-DR3-TrainView-Rebot-B601-DM",
+    env_cfg=_view,
+    play_env_cfg=_view,
+    rl_cfg=_dr3_rl_cfg(_exp),
+    runner_cls=ManipulationOnPolicyRunner,
+  )

@@ -47,3 +47,38 @@ def bounce_dir_std_curriculum(
   std = start_deg + frac * (end_deg - start_deg)
   env.action_manager.get_term(action_name).cfg.bounce_dir_std_deg = float(std)
   return float(std)
+
+
+def action_cfg_linear_curriculum(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | slice,
+  enabled: bool = False,
+  action_name: str = "joint_pos",
+  attr: str = "near_paddle_occlusion_prob",
+  start_value: float = 0.0,
+  end_value: float = 0.9,
+  start_iter: int = 500,
+  end_iter: int = 3000,
+  steps_per_iter: int = 32,
+) -> float | None:
+  """Set the float field ``attr`` of the action term's cfg linearly with the iteration.
+
+  Same schedule as bounce_dir_std_curriculum (``start_value`` until ``start_iter``,
+  linear to ``end_value`` at ``end_iter``, then kept; the iteration is
+  ``env.common_step_counter / steps_per_iter``, restored on resume). Disabled, the
+  term changes nothing. Used for near_paddle_occlusion_prob (2026-12-19).
+  """
+  del env_ids
+  if not enabled:
+    return None
+  it = env.common_step_counter / steps_per_iter
+  if end_iter > start_iter:
+    frac = min(max((it - start_iter) / (end_iter - start_iter), 0.0), 1.0)
+  else:
+    frac = 1.0 if it >= start_iter else 0.0
+  value = start_value + frac * (end_value - start_value)
+  cfg = env.action_manager.get_term(action_name).cfg
+  if not hasattr(cfg, attr):
+    raise AttributeError(f"Action term '{action_name}' cfg has no field '{attr}'")
+  setattr(cfg, attr, float(value))
+  return float(value)

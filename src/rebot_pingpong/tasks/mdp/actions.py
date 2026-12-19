@@ -93,6 +93,46 @@ class CameraTriggeredJointPositionActionCfg(JointPositionActionCfg):
   particular right after a hit). False (default) keeps the original behavior
   bit for bit (added 2026-12-18)."""
 
+  near_paddle_occlusion_prob: float = 0.0
+  """Probability that the ball is not detected on a frame captured while it is within
+  ``near_paddle_occlusion_height_m`` above the (true) paddle face and within
+  ``near_paddle_occlusion_radius_m`` of the face center (paddle frame), on top of the
+  random drops and post-hit blind steps. Models the reflection / merging with the
+  racket that hides the ball just before (and right after) a hit. Drawn per frame;
+  evaluated by ``ball_state_camera`` (fit mode) at the frame's capture time. Can be
+  raised during training by ``action_cfg_linear_curriculum``. Added 2026-12-19."""
+
+  near_paddle_occlusion_height_m: float = 0.05
+  """Ball center height above the paddle face (along its normal) below which the ball
+  can be occluded [m]. Balls up to one radius below the face count too."""
+
+  near_paddle_occlusion_radius_m: float = 0.10
+  """Horizontal (in-face) distance from the face center within which the ball can be
+  occluded [m] (blade radius ~7.5 cm + ball radius 2 cm)."""
+
+  lost_ball_extrapolate_frames: int = -1
+  """What the policy does on a frame without a fresh valid ball state (no detection:
+  random drop, post-hit blind step, near-paddle occlusion; or a fit that is not valid
+  yet). -1 (default, every task before 2026-12-19): the frame is dropped: the target
+  is held and the observation repeats the last state. >= 0: during the first this
+  many such frames in a row, the ball state extrapolated from the last valid fit
+  (parabola with known gravity, at the frame's capture time) is observed and the
+  policy runs and its action is used, as long as the extrapolated ball is at least
+  ``lost_ball_min_height_m`` above the paddle center (an extrapolation below the
+  paddle means a hit happened and the fit is stale). Otherwise see
+  ``lost_ball_hold_target``. The real runner applies the same rule with the value
+  in params/env.yaml (needs ``ball_state_camera`` fit mode and
+  ``hold_obs_on_frame_drop``)."""
+
+  lost_ball_min_height_m: float = 0.02
+  """Guard of the extrapolation: extrapolated ball z - paddle center z [m] (world)."""
+
+  lost_ball_hold_target: bool = True
+  """With ``lost_ball_extrapolate_frames`` >= 0, on lost frames that are not
+  extrapolated: True = hold the target (the policy's action is discarded); False = run
+  the policy on the last shown ball state (frozen) and use its action; the policy
+  can tell from the ``ball_obs_age`` observation how stale it is."""
+
   post_hit_radius: float = 0.08
   """Ball-to-paddle-center distance [m] within which a vz sign change counts as a hit."""
 
@@ -167,6 +207,13 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     # ball_state_camera), and extra holds it requests for the coming step.
     self._hit_last = torch.zeros(n, dtype=torch.bool, device=dev)
     self._extra_hold: torch.Tensor | None = None
+    # Frames since the last fresh valid ball state (set by ball_state_camera's fit
+    # estimator, read by the ball_obs_age observation and the evaluation scripts).
+    self.ball_lost_frames = torch.zeros(n, dtype=torch.long, device=dev)
+    self.ball_occluded_now = torch.zeros(n, dtype=torch.bool, device=dev)
+    self.ball_extrapolated_now = torch.zeros(n, dtype=torch.bool, device=dev)
+    if cfg.lost_ball_extrapolate_frames >= 0 and not cfg.hold_obs_on_frame_drop:
+      raise ValueError("lost_ball_extrapolate_frames >= 0 needs hold_obs_on_frame_drop=True")
     mix = cfg.bounce_dir_std_mix_deg
     if mix:
       if cfg.bounce_dir_std_deg > 0.0:
@@ -306,6 +353,10 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     else:
       dropped = self._decide_drop()
     self._pending_valid = False
+    if self.cfg.lost_ball_extrapolate_frames >= 0:
+      # The ball estimator (ball_state_camera) decides which lost frames hold the
+      # target (request_hold); a missed detection alone does not.
+      dropped = None
     if self._extra_hold is not None:
       dropped = self._extra_hold if dropped is None else (dropped | self._extra_hold)
       self._extra_hold = None
@@ -424,6 +475,9 @@ class CameraTriggeredJointPositionAction(JointPositionAction):
     self._post_hit_left[env_ids] = 0
     self._last_ball_vz[env_ids] = 0.0
     self._hit_last[env_ids] = False
+    self.ball_lost_frames[env_ids] = 0
+    self.ball_occluded_now[env_ids] = False
+    self.ball_extrapolated_now[env_ids] = False
     if self._extra_hold is not None:
       self._extra_hold[env_ids] = False
     if self._pending_valid and self._pending_drop is not None:

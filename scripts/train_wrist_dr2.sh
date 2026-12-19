@@ -71,8 +71,17 @@ FINETUNE_CKPT="${FINETUNE_CKPT:-model_4999.pt}"
 
 read -r -a HEIGHTS <<< "${HEIGHTS:-0.22 0.40}"
 
-if [ "${CURRICULUM_END}" -gt "${ITER}" ]; then
-  echo "Warning: CURRICULUM_END (${CURRICULUM_END}) > ITER (${ITER}): the std never reaches ${BOUNCE_MAX} deg"
+# The fine-tune continues the checkpoint's iteration counter (model_<N>.pt -> N + 1),
+# so compare with the total iteration at the end (before 2026-12-19 this compared with
+# ITER alone and warned wrongly on fine-tunes; the 2026-12-18 stage-2 runs did reach
+# 20 deg at iteration 8000, see TensorBoard Curriculum/bounce_dir_std).
+START_IT=0
+if [ -n "${FINETUNE_RUN}" ]; then
+  n="${FINETUNE_CKPT#model_}"; n="${n%.pt}"
+  START_IT=$(( n + 1 ))
+fi
+if [ "${CURRICULUM_END}" -gt "$(( START_IT + ITER ))" ]; then
+  echo "Warning: CURRICULUM_END (${CURRICULUM_END}) > last iteration ($(( START_IT + ITER ))): the std never reaches ${BOUNCE_MAX} deg"
 fi
 
 CURR="--env.curriculum.bounce-dir-std.params"

@@ -60,6 +60,24 @@ def get_rebot_b601_dm_paddle_spec() -> mujoco.MjSpec:
   return spec
 
 
+# Body pairs whose collision geoms touch only because MuJoCo collides the *convex hull*
+# of each mesh: link4's hull (a U bracket) encloses part of link6, so link4 / link6 are
+# in contact at HOME and anywhere near it (43 % of random wrist poses within HOME
+# +-0.8 rad). The contact pushes joint5 / joint6 with up to ~5 Nm and blocks positive
+# joint5 motion (a +0.1 rad target step stops at +0.08 rad with kp 248; with the
+# wn4hz gains a 0.6 Nm push moves joint5 only 17 mrad instead of 30). The real wrist
+# has no such stop. Found 2026-12-19; excluded in the tasks from then on (WRIST_DR3),
+# kept in the older tasks so their checkpoints stay reproducible.
+SPURIOUS_SELF_CONTACTS: tuple[tuple[str, str], ...] = (("link4", "link6"),)
+
+
+def get_rebot_b601_dm_paddle_spec_no_spurious_contacts() -> mujoco.MjSpec:
+  spec = get_rebot_b601_dm_paddle_spec()
+  for b1, b2 in SPURIOUS_SELF_CONTACTS:
+    spec.add_exclude(bodyname1=b1, bodyname2=b2)
+  return spec
+
+
 ##
 # Air (fluid medium) for ball drag. The ball's drag/Magnus coefficients live on its
 # collision geom in assets/ping_pong_ball/model.xml (ellipsoid fluid model).
@@ -155,16 +173,96 @@ def _pd_gains(name: str) -> tuple[float, float]:
   return inertia * NATURAL_FREQ**2, 2.0 * DAMPING_RATIO * inertia * NATURAL_FREQ
 
 
-ARM_ACTUATORS = tuple(
-  BuiltinPositionActuatorCfg(
-    target_names_expr=(name,),
-    stiffness=_pd_gains(name)[0],
-    damping=_pd_gains(name)[1],
-    effort_limit=motor.effort_limit,
-    armature=motor.reflected_inertia,
+##
+# Wrist gain sets (2026-12-19, docs/gain_occlusion_report_20261219.md).
+##
+
+# Joint-space inertia M_ii at HOME_KEYFRAME of the model that is actually simulated:
+# MJCF links + gripper + paddle, with the armature of ARM_ACTUATORS (DM-J4310 0.0018,
+# DM-J4340 0.032) instead of the MJCF's placeholder armature 0.01. EFFECTIVE_INERTIAS
+# above was computed with the placeholder 0.01, which is 4x the whole joint6 inertia
+# (0.00252 here vs 0.01077), so a "zeta = 1" design from it is overdamped (joint6
+# zeta ~2) in the simulation. Recompute with scripts/check_wrist_gains.py.
+SIM_EFFECTIVE_INERTIAS: dict[str, float] = {
+  "joint4": 0.05702,
+  "joint5": 0.02423,
+  "joint6": 0.00252,
+}
+
+MIT_KP_MAX: float = 500.0
+"""Damiao MIT mode kp range [0, 500] (12-bit field)."""
+MIT_KD_MAX: float = 5.0
+"""Damiao MIT mode kd range [0, 5] (12-bit field)."""
+WRIST_KD_DESIGN_MAX: float = 4.9
+"""kd design cap below MIT_KD_MAX: kd is sent as a 12-bit integer over [0, 5]
+(step 5/4095 = 0.0012), so the cap only needs a few steps; 0.1 leaves room for a
+later change of the inertia estimate without touching the limit."""
+WRIST_KP_DESIGN_MAX: float = MIT_KP_MAX
+JOINT6_KP_SIM_CAP: float = 200.0
+"""joint6 kp cap below the MIT limit, from the simulation's integration error: with
+kp 500 (zeta 1 on 0.00252 kg m^2) wn = 445 rad/s, wn * dt = 1.24 at dt = 1/360 s, and a
+0.1 rad step overshoots 8.4 % in the training physics but 0.1 % at dt = 1/1440 s (no
+divergence, no sustained oscillation). kp 200 (wn dt 0.78) overshoots 1.5 %, so the
+simulated wrist responds like the continuous-time (real motor) loop; the 0.6 Nm
+residual torque still gives only 3 mrad (scripts/check_wrist_gains.py,
+docs/gain_occlusion_report_20261219.md)."""
+
+
+def mit_max_zeta1_gains(
+  inertia: float, kp_max: float = WRIST_KP_DESIGN_MAX, kd_max: float = WRIST_KD_DESIGN_MAX
+) -> tuple[float, float]:
+  """Largest wn with zeta = 1 such that kp = I wn^2 <= kp_max and kd = 2 I wn <= kd_max."""
+  wn = min(kd_max / (2.0 * inertia), math.sqrt(kp_max / inertia))
+  return inertia * wn * wn, 2.0 * inertia * wn
+
+
+WRIST_GAIN_SETS: dict[str, dict[str, tuple[float, float]]] = {
+  # Original design (wn = 4 Hz, zeta = 1 on EFFECTIVE_INERTIAS). Every task before
+  # 2026-12-19 and every checkpoint trained with them.
+  "wn4hz": {name: _pd_gains(name) for name in ("joint4", "joint5", "joint6")},
+  # Adopted 2026-12-19 (WRIST_DR3 tasks): zeta = 1 on the simulated inertia, wn as
+  # high as kd <= WRIST_KD_DESIGN_MAX allows on joint4/5 (kd-limited) and
+  # kp <= JOINT6_KP_SIM_CAP on joint6.
+  "zeta1": {
+    name: mit_max_zeta1_gains(i, kp_max=JOINT6_KP_SIM_CAP if name == "joint6" else WRIST_KP_DESIGN_MAX)
+    for name, i in SIM_EFFECTIVE_INERTIAS.items()
+  },
+  # Reference: the same with joint6 at the MIT limit kp 500 (8 % overshoot in sim).
+  "zeta1_kp500": {name: mit_max_zeta1_gains(i) for name, i in SIM_EFFECTIVE_INERTIAS.items()},
+  # Reference: the same rule on EFFECTIVE_INERTIAS (the values first proposed). In sim
+  # joint6 is then zeta 2.07 with kd/I*dt = 5.1, and a 0.1 rad step keeps oscillating
+  # (14.5 mrad peak-to-peak after 0.4 s): not usable.
+  "mitmax_effinertia": {
+    name: mit_max_zeta1_gains(EFFECTIVE_INERTIAS[name]) for name in ("joint4", "joint5", "joint6")
+  },
+}
+DEFAULT_WRIST_GAIN_SET: str = "wn4hz"
+
+
+def arm_pd_gains(wrist_gain_set: str = DEFAULT_WRIST_GAIN_SET) -> dict[str, tuple[float, float]]:
+  """(kp, kd) of every arm joint: MIT_SAFE_GAINS on joint1-3, the gain set on joint4-6."""
+  if wrist_gain_set not in WRIST_GAIN_SETS:
+    raise KeyError(f"Unknown wrist gain set {wrist_gain_set!r}: {sorted(WRIST_GAIN_SETS)}")
+  return {**MIT_SAFE_GAINS, **WRIST_GAIN_SETS[wrist_gain_set]}
+
+
+def make_arm_actuators(
+  wrist_gain_set: str = DEFAULT_WRIST_GAIN_SET,
+) -> tuple[BuiltinPositionActuatorCfg, ...]:
+  gains = arm_pd_gains(wrist_gain_set)
+  return tuple(
+    BuiltinPositionActuatorCfg(
+      target_names_expr=(name,),
+      stiffness=gains[name][0],
+      damping=gains[name][1],
+      effort_limit=motor.effort_limit,
+      armature=motor.reflected_inertia,
+    )
+    for name, motor in _ARM_JOINTS.items()
   )
-  for name, motor in _ARM_JOINTS.items()
-)
+
+
+ARM_ACTUATORS = make_arm_actuators(DEFAULT_WRIST_GAIN_SET)
 
 ##
 # Keyframe config.
@@ -333,12 +431,25 @@ ARTICULATION = EntityArticulationInfoCfg(
 )
 
 
-def get_rebot_b601_dm_paddle_cfg() -> EntityCfg:
+def get_rebot_b601_dm_paddle_cfg(
+  wrist_gain_set: str = DEFAULT_WRIST_GAIN_SET, exclude_spurious_contacts: bool = False
+) -> EntityCfg:
+  articulation = (
+    ARTICULATION
+    if wrist_gain_set == DEFAULT_WRIST_GAIN_SET
+    else EntityArticulationInfoCfg(
+      actuators=make_arm_actuators(wrist_gain_set), soft_joint_pos_limit_factor=0.9
+    )
+  )
   return EntityCfg(
     init_state=HOME_KEYFRAME,
     collisions=(PADDLE_COLLISION,),
-    spec_fn=get_rebot_b601_dm_paddle_spec,
-    articulation=ARTICULATION,
+    spec_fn=(
+      get_rebot_b601_dm_paddle_spec_no_spurious_contacts
+      if exclude_spurious_contacts
+      else get_rebot_b601_dm_paddle_spec
+    ),
+    articulation=articulation,
   )
 
 

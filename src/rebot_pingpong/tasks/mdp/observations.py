@@ -141,6 +141,18 @@ class ball_state_camera:
   - At the episode start the segment is filled with ``fit_n_max`` detections of the
     ball's ballistic past (the real policy starts only once the fit is valid).
   - ``vel_noise_std``, ``pos_vel_noise_corr`` and ``noise_corr_time`` are not used.
+  - Near-paddle occlusion (action cfg ``near_paddle_occlusion_*``, 2026-12-19): a
+    frame whose capture-time ball is within the zone above the true paddle face
+    (paddle pose interpolated at the capture time) gives no detection with the
+    configured probability.
+  - Lost-ball rule (action cfg ``lost_ball_*``, 2026-12-19; -1 = the original
+    behavior above): frames without a fresh valid fit either show the last valid
+    fit extrapolated to the capture time (first ``lost_ball_extrapolate_frames`` in
+    a row, ball above the paddle center + ``lost_ball_min_height_m``; the policy
+    runs) or hold (target held, or with ``lost_ball_hold_target`` False the policy
+    runs on the frozen state). After a hit the last fit stays usable until the new
+    segment has ``hit_confirm_count`` detections, like the real estimator. Mirrored
+    by rebot_pingpong_real.policy.lost_ball.LostBallRule.
 
   Frame drops: if the action term ``action_name`` has ``hold_obs_on_frame_drop``,
   on a dropped frame (random drop or post-hit blind step) this term repeats the ball
@@ -188,6 +200,7 @@ class ball_state_camera:
     self._fit_n_min = int(params.get("fit_n_min", 3))
     self._g = float(params.get("gravity", 9.80))
     self._action_name = str(params.get("action_name", "joint_pos"))
+    self._hit_confirm = int(params.get("hit_confirm_count", 2))
     if self._fit_n_max > 0:
       if not 2 <= self._fit_n_min <= self._fit_n_max:
         raise ValueError(f"need 2 <= fit_n_min <= fit_n_max, got {self._fit_n_min}, {self._fit_n_max}")
@@ -199,6 +212,17 @@ class ball_state_camera:
       self._seg_t_start = torch.zeros(n, device=dev)  # captures before this are ignored
       self._fit_step = torch.full((n,), -1, dtype=torch.long, device=dev)
       self._fit_out = torch.zeros((n, 2, 3), device=dev)  # shown [pos, vel] (world)
+      # Last valid fit, for the extrapolation of lost frames (p0, v0 at t0).
+      self._xfit = torch.zeros((n, 2, 3), device=dev)
+      self._xfit_t0 = torch.zeros(n, device=dev)
+      self._xfit_ok = torch.zeros(n, dtype=torch.bool, device=dev)
+      self._lost = torch.zeros(n, dtype=torch.long, device=dev)
+      # True paddle face (site paddle_center) history for the near-paddle occlusion.
+      robot: Entity = env.scene[params.get("asset_cfg", _DEFAULT_PADDLE_CFG).name]
+      self._occ_site = robot.find_sites(str(params.get("occlusion_site", "paddle_center")))[0][0]
+      self._pad_hist = torch.zeros((n, self._hist_len, 3), device=dev)
+      self._nrm_hist = torch.zeros((n, self._hist_len, 3), device=dev)
+      self._xax_hist = torch.zeros((n, self._hist_len, 3), device=dev)
     self.reset(None)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
@@ -213,6 +237,8 @@ class ball_state_camera:
     self._shown_step[env_ids] = -1
     if self._fit_n_max > 0:
       self._fit_step[env_ids] = -1
+      self._xfit_ok[env_ids] = False
+      self._lost[env_ids] = 0
     # History is backfilled on the first call after reset (episode step 0).
 
   @staticmethod
@@ -243,11 +269,19 @@ class ball_state_camera:
     t_cap: torch.Tensor,
     true_pos: torch.Tensor,
     true_vel: torch.Tensor,
+    occ_rel: torch.Tensor | None = None,
+    paddle_z_now: torch.Tensor | None = None,
   ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fit estimator (see the class docstring). Returns world-frame (pos, vel) shown
-    for this policy step; idempotent within a step."""
+    for this policy step; idempotent within a step.
+
+    occ_rel: ball relative to the true paddle face at the capture time, in the face
+    frame (B, 3) (x/y in the face, z along its normal), for the near-paddle occlusion.
+    paddle_z_now: current (nominal) paddle center z (world), for the extrapolation guard.
+    """
     am = env.action_manager
     term = am.get_term(self._action_name)
+    acfg = term.cfg
     dropped = term.frame_dropped_now()
     hit = term.hit_now()
     if dropped is None or hit is None:
@@ -284,8 +318,20 @@ class ball_state_camera:
       self._seg_n[h] = 0
       self._seg_t_start[h] = step[h].to(t_cap.dtype) * self._step_dt
 
-    # New detection on frames that are not dropped (the start frame is already in).
-    add = new & ~dropped & ~start & (t_cap >= self._seg_t_start)
+    # Near-paddle occlusion (reflection): no detection with probability p.
+    occluded = torch.zeros_like(new)
+    p_occ = float(getattr(acfg, "near_paddle_occlusion_prob", 0.0))
+    if p_occ > 0.0 and occ_rel is not None:
+      near = (
+        (occ_rel[:, 2] <= float(acfg.near_paddle_occlusion_height_m))
+        & (occ_rel[:, 2] >= -0.02)
+        & (torch.norm(occ_rel[:, :2], dim=-1) <= float(acfg.near_paddle_occlusion_radius_m))
+      )
+      occluded = new & ~start & near & (torch.rand(n_env, device=dev) < p_occ)
+    missed = dropped | occluded
+
+    # New detection on frames that are not missed (the start frame is already in).
+    add = new & ~missed & ~start & (t_cap >= self._seg_t_start)
     if bool(add.any()):
       det = true_pos + self._pos_bias + self._pos_noise_std * torch.randn_like(true_pos)
       idx = self._arange[add]
@@ -312,14 +358,50 @@ class ball_state_camera:
     p0 = (s2.unsqueeze(-1) * sy - s1.unsqueeze(-1) * sty) / det_a
     v0 = (s0.unsqueeze(-1) * sty - s1.unsqueeze(-1) * sy) / det_a
     valid = self._seg_n >= self._fit_n_min
+    # The real estimator knows of a hit only from the detections after it: it keeps
+    # its old fit (and predicts from it) until hit_confirm_count post-hit detections
+    # restart the segment, then has no fit until fit_n_min. Same here: the last fit
+    # stays extrapolatable after a hit (the guard below the paddle usually stops it)
+    # until the new segment has hit_confirm_count detections.
+    self._xfit_ok &= ~((self._seg_n >= self._hit_confirm) & ~valid)
 
-    # Shown state: the new fit on detected valid frames, else the last one.
-    show = new & ~dropped & valid
-    self._fit_out[show, 0] = p0[show]
-    self._fit_out[show, 1] = v0[show]
-    # Not valid on a frame that is not dropped: the real runner holds its target.
-    hold = new & ~dropped & ~valid
+    # Shown state: the new fit on detected valid frames ("fresh"), else see below.
+    fresh = new & ~missed & valid
+    self._fit_out[fresh, 0] = p0[fresh]
+    self._fit_out[fresh, 1] = v0[fresh]
+    self._xfit[fresh, 0] = p0[fresh]
+    self._xfit[fresh, 1] = v0[fresh]
+    self._xfit_t0 = torch.where(fresh, t0, self._xfit_t0)
+    self._xfit_ok |= fresh
+    self._lost = torch.where(fresh, torch.zeros_like(self._lost), torch.where(new, self._lost + 1, self._lost))
+
+    k_max = int(getattr(acfg, "lost_ball_extrapolate_frames", -1))
+    extrap = torch.zeros_like(new)
+    if k_max < 0:
+      # Original behavior: a lost frame holds the target and shows the last state.
+      # Random drops / blind steps are held by the action term itself; the rest
+      # (occluded, or detected but not valid yet) here, as the real runner did.
+      hold = new & ~fresh & ~dropped
+    else:
+      cand = new & ~fresh & self._xfit_ok & (self._lost <= k_max)
+      if bool(cand.any()):
+        tau = (t_cap - self._xfit_t0).unsqueeze(-1)
+        px = self._xfit[:, 0] + self._xfit[:, 1] * tau
+        px[:, 2] -= 0.5 * g * tau[:, 0] ** 2
+        vx = self._xfit[:, 1].clone()
+        vx[:, 2] -= g * tau[:, 0]
+        pz = paddle_z_now if paddle_z_now is not None else torch.full_like(px[:, 2], -1e9)
+        extrap = cand & (px[:, 2] - pz > float(acfg.lost_ball_min_height_m))
+        self._fit_out[extrap, 0] = px[extrap]
+        self._fit_out[extrap, 1] = vx[extrap]
+      if bool(getattr(acfg, "lost_ball_hold_target", True)):
+        hold = new & ~fresh & ~extrap
+      else:
+        hold = torch.zeros_like(new)
     term.request_hold(hold)
+    term.ball_lost_frames = self._lost.clone()
+    term.ball_occluded_now = occluded
+    term.ball_extrapolated_now = extrap
     self._fit_step = torch.where(new, step, self._fit_step)
     return self._fit_out[:, 0], self._fit_out[:, 1]
 
@@ -338,10 +420,12 @@ class ball_state_camera:
     fit_n_min: int = 3,
     gravity: float = 9.80,
     action_name: str = "joint_pos",
+    occlusion_site: str = "paddle_center",
+    hit_confirm_count: int = 2,
   ) -> torch.Tensor:
     # All read once in __init__.
-    del latency_range, pos_bias_std, pos_noise_std, vel_noise_std
-    del pos_vel_noise_corr, noise_corr_time, fit_n_max, fit_n_min, gravity
+    del latency_range, pos_bias_std, pos_noise_std, vel_noise_std, hit_confirm_count
+    del pos_vel_noise_corr, noise_corr_time, fit_n_max, fit_n_min, gravity, occlusion_site
     robot: Entity = env.scene[asset_cfg.name]
     ball: Entity = env.scene[ball_name]
     L, dt = self._hist_len, self._step_dt
@@ -376,8 +460,30 @@ class ball_state_camera:
     ball_vel_cam = v0 + w * (v1 - v0)
 
     if self._fit_n_max > 0:
-      ball_pos_cam, ball_vel_cam = self._fit_estimate(env, step, t_cap, ball_pos_cam, ball_vel_cam)
+      # True paddle face at the capture time (for the near-paddle occlusion).
+      pq = robot.data.site_quat_w[:, self._occ_site]
+      ez = torch.zeros_like(ball_pos_w)
+      ez[:, 2] = 1.0
+      ex = torch.zeros_like(ball_pos_w)
+      ex[:, 0] = 1.0
+      cur = (robot.data.site_pos_w[:, self._occ_site], quat_apply(pq, ez), quat_apply(pq, ex))
+      hists = (self._pad_hist, self._nrm_hist, self._xax_hist)
+      for hbuf, val in zip(hists, cur):
+        hbuf[self._arange, slot] = val
+        if fresh.any():
+          hbuf[fresh] = val[fresh].unsqueeze(1).expand(-1, L, -1)
+      pc, nz, nx = (
+        hb[self._arange, j0 % L] + w * (hb[self._arange, j1 % L] - hb[self._arange, j0 % L]) for hb in hists
+      )
+      nz = torch.nn.functional.normalize(nz, dim=-1)
+      nx = torch.nn.functional.normalize(nx - (nx * nz).sum(-1, keepdim=True) * nz, dim=-1)
+      ny = torch.cross(nz, nx, dim=-1)
+      d = ball_pos_cam - pc
+      occ_rel = torch.stack([(d * nx).sum(-1), (d * ny).sum(-1), (d * nz).sum(-1)], dim=-1)
       paddle_pos_w = robot.data.site_pos_w[:, asset_cfg.site_ids].squeeze(1)
+      ball_pos_cam, ball_vel_cam = self._fit_estimate(
+        env, step, t_cap, ball_pos_cam, ball_vel_cam, occ_rel, paddle_pos_w[:, 2]
+      )
       base_quat_inv = quat_inv(robot.data.root_link_quat_w)
       rel = quat_apply(base_quat_inv, ball_pos_cam - paddle_pos_w)
       vel = quat_apply(base_quat_inv, ball_vel_cam)
@@ -408,3 +514,18 @@ class ball_state_camera:
     rel = quat_apply(base_quat_inv, ball_pos_cam - paddle_pos_w)
     vel = quat_apply(base_quat_inv, ball_vel_cam)
     return torch.cat([rel, vel], dim=-1)
+
+
+def ball_obs_age(
+  env: ManagerBasedRlEnv, action_name: str = "joint_pos", age_cap_frames: int = 10
+) -> torch.Tensor:
+  """(B, 1): frames since the last fresh valid ball state / ``age_cap_frames``, clipped
+  to [0, 1] (0 = the ball state of this step comes from a new detection; 1/cap per frame
+  of extrapolation or frozen state). Set by ball_state_camera's fit estimator (which
+  must come earlier in the group); the real runner computes the same counter
+  (frames without a valid estimator state while the policy is active)."""
+  term = env.action_manager.get_term(action_name)
+  lost = getattr(term, "ball_lost_frames", None)
+  if lost is None:
+    return torch.zeros(env.num_envs, 1, device=env.device)
+  return (lost.to(torch.float32) / float(age_cap_frames)).clamp(0.0, 1.0).unsqueeze(-1)

@@ -104,6 +104,10 @@ def build_sim_arm_model(p: SimArmParams, xml_path: str | Path = ROBOT_XML) -> mu
       joint.frictionloss = p.frictionloss[i]
     if np.isfinite(p.viscous_damping[i]):
       joint.damping[0] = p.viscous_damping[i]
+  # The link4 / link6 convex hulls touch at HOME and block joint5 (a simulation
+  # artifact, rebot_b601_dm_constants.SPURIOUS_SELF_CONTACTS; excluded in training from
+  # the DR3 tasks of 2026-12-19 on). The real arm has no such stop.
+  spec.add_exclude(bodyname1="link4", bodyname2="link6")
   spec.option.timestep = p.timestep
   spec.option.integrator = _INTEGRATORS[p.integrator]
   model = spec.compile()

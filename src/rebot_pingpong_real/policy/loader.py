@@ -135,6 +135,14 @@ class TrainingSpec:
   """Sim-to-real actuator correction used in training (not reproduced by the
   simulated motors)."""
   policy_dt: float
+  lost_ball_extrapolate_frames: int
+  """Lost-ball rule of the training env (-1: hold the target on every frame without a
+  valid ball, the rule of every run before 2026-12-19; >= 0: run the policy on the
+  extrapolated ball for that many lost frames in a row). See policy/lost_ball.py."""
+  lost_ball_min_height_m: float
+  lost_ball_hold_target: bool
+  ball_age_cap_frames: int
+  """Normalization of the ball_obs_age observation (frames)."""
   actor_cfg: dict[str, Any]
   obs_groups: dict[str, list[str]]
   source: str
@@ -204,6 +212,12 @@ class TrainingSpec:
       sim_integrator=str(env["sim"]["mujoco"].get("integrator", "implicitfast")),
       actuator_correction_json=act.get("actuator_correction_json"),
       policy_dt=dt,
+      lost_ball_extrapolate_frames=int(act.get("lost_ball_extrapolate_frames", -1)),
+      lost_ball_min_height_m=float(act.get("lost_ball_min_height_m", 0.02)),
+      lost_ball_hold_target=bool(act.get("lost_ball_hold_target", True)),
+      ball_age_cap_frames=int(
+        (actor_group["terms"].get("ball_obs_age") or {}).get("params", {}).get("age_cap_frames", 10)
+      ),
       actor_cfg=dict(agent["actor"]),
       obs_groups=obs_groups,
       source=source,
@@ -248,7 +262,15 @@ class TrainingSpec:
       f"  gravity comp.   : {'ON' if self.gravity_compensation else 'OFF'}\n"
       f"  effort limit    : {self.effort_limit.tolist()}\n"
       f"  armature        : {self.armature.tolist()}\n"
-      f"  physics         : dt {self.sim_timestep * 1e3:.3f} ms, {self.sim_integrator}"
+      f"  physics         : dt {self.sim_timestep * 1e3:.3f} ms, {self.sim_integrator}\n"
+      f"  lost ball rule  : "
+      + (
+        "hold the target (trained before 2026-12-19)"
+        if self.lost_ball_extrapolate_frames < 0
+        else f"extrapolate {self.lost_ball_extrapolate_frames} frame(s) (ball > paddle + "
+        f"{self.lost_ball_min_height_m * 100:.0f} cm), then "
+        + ("hold the target" if self.lost_ball_hold_target else "run on the frozen ball")
+      )
     )
 
 

@@ -242,6 +242,86 @@ def rebot_b601_dm_pingpong_wrist_dr2_env_cfg(
   return cfg
 
 
+# Wrist DR3 (2026-12-19, docs/gain_occlusion_report_20261219.md).
+DR3_WRIST_GAIN_SET: str = "zeta1"
+"""rebot_b601_dm_constants.WRIST_GAIN_SETS entry for joint4-6 (joint1-3 unchanged)."""
+DR3_OCCLUSION_PROB: float = 0.9
+"""Near-paddle occlusion probability at the end of its curriculum (and the default)."""
+DR3_OCCLUSION_HEIGHT_M: float = 0.05
+DR3_LOST_BALL_EXTRAPOLATE_FRAMES: int = 2
+"""Lost frames in a row on which the policy runs on the extrapolated ball."""
+DR3_LOST_BALL_MIN_HEIGHT_M: float = 0.02
+DR3_LOST_BALL_HOLD_TARGET: bool = False
+"""False (adopted 2026-12-19 from the screening): after the extrapolated frames the policy
+keeps running on the frozen ball state (ball_obs_age tells its age)."""
+DR3_HOME_ANCHOR_WEIGHT: float = 0.3
+DR3_ACTION_RATE_WEIGHT: float = -0.5
+DR3_BALL_AGE_CAP_FRAMES: int = 10
+
+
+def rebot_b601_dm_pingpong_wrist_dr3_env_cfg(
+  play: bool = False, bounce_height: float = DR2_BOUNCE_HEIGHT_M, all_joints: bool = False
+) -> ManagerBasedRlEnvCfg:
+  """Wrist DR2 + stiff wrist gains + ball occlusion near the paddle + lost-ball rule.
+
+  Changes from rebot_b601_dm_pingpong_wrist_dr2_env_cfg:
+
+  - Wrist PD gains: WRIST_GAIN_SETS[DR3_WRIST_GAIN_SET] (zeta 1, as stiff as the MIT
+    limits allow; the real robot reads them from params/env.yaml).
+  - The link4 / link6 convex-hull contact that blocked joint5 is excluded
+    (rebot_b601_dm_constants.SPURIOUS_SELF_CONTACTS).
+  - Near-paddle occlusion: a frame captured while the ball is within 5 cm above the
+    paddle face loses the ball with probability DR3_OCCLUSION_PROB (curriculum term
+    ``near_paddle_occlusion``, off by default: turn it on from the command line,
+    see scripts/train_wrist_dr3.sh).
+  - Lost-ball rule (CameraTriggeredJointPositionActionCfg.lost_ball_*): on the first
+    DR3_LOST_BALL_EXTRAPOLATE_FRAMES lost frames in a row the policy runs on the ball
+    extrapolated from the last fit; after that the target is held. Random drops and
+    post-hit blind steps are lost frames too (the real runner cannot tell them apart).
+  - Observation ``ball_obs_age`` (actor and critic): frames since the last fresh ball
+    state / 10. New observation size: checkpoints of older tasks cannot be loaded.
+  - paddle_home_anchor / action_rate_l2 weights: DR3_HOME_ANCHOR_WEIGHT /
+    DR3_ACTION_RATE_WEIGHT.
+  """
+  from rebot_pingpong.robots.rebot_b601_dm_constants import get_rebot_b601_dm_paddle_cfg
+  from mjlab.managers.observation_manager import ObservationTermCfg
+
+  cfg = rebot_b601_dm_pingpong_wrist_dr2_env_cfg(play=play, bounce_height=bounce_height, all_joints=all_joints)
+  robot = get_rebot_b601_dm_paddle_cfg(DR3_WRIST_GAIN_SET, exclude_spurious_contacts=True)
+  robot.init_state = cfg.scene.entities["robot"].init_state
+  cfg.scene.entities["robot"] = robot
+  act = cfg.actions["joint_pos"]
+  act.hold_obs_on_frame_drop = True
+  act.lost_ball_extrapolate_frames = DR3_LOST_BALL_EXTRAPOLATE_FRAMES
+  act.lost_ball_min_height_m = DR3_LOST_BALL_MIN_HEIGHT_M
+  act.lost_ball_hold_target = DR3_LOST_BALL_HOLD_TARGET
+  act.near_paddle_occlusion_height_m = DR3_OCCLUSION_HEIGHT_M
+  act.near_paddle_occlusion_prob = 0.0 if play else DR3_OCCLUSION_PROB
+  age = ObservationTermCfg(
+    func=pingpong_mdp.ball_obs_age,
+    params={"action_name": "joint_pos", "age_cap_frames": DR3_BALL_AGE_CAP_FRAMES},
+  )
+  cfg.observations["actor"].terms["ball_obs_age"] = age
+  cfg.observations["critic"].terms["ball_obs_age"] = age
+  cfg.rewards["paddle_home_anchor"].weight = DR3_HOME_ANCHOR_WEIGHT
+  cfg.rewards["action_rate_l2"].weight = DR3_ACTION_RATE_WEIGHT
+  if not play:
+    cfg.curriculum["near_paddle_occlusion"] = CurriculumTermCfg(
+      func=pingpong_mdp.action_cfg_linear_curriculum,
+      params={
+        "enabled": False,
+        "action_name": "joint_pos",
+        "attr": "near_paddle_occlusion_prob",
+        "start_value": 0.0,
+        "end_value": DR3_OCCLUSION_PROB,
+        "start_iter": 500,
+        "end_iter": 3000,
+        "steps_per_iter": 32,
+      },
+    )
+  return cfg
+
+
 def rebot_b601_dm_pingpong_wrist_dr_train_view_env_cfg(
   base: ManagerBasedRlEnvCfg | None = None,
 ) -> ManagerBasedRlEnvCfg:
