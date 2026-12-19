@@ -338,6 +338,7 @@ class RealRobotRunner:
       ball_mode = ""
       ramp: tuple[np.ndarray, float] | None = None
       last_gate_msg, last_gate_print = "", 0.0
+      self._vel_prev = None
       n_frames = 0
       while True:
         frame = cam.read()
@@ -365,8 +366,17 @@ class RealRobotRunner:
         res = pipe.process(frame)
         t_perc = now()
         js = self.shm.latest_joint_state()
-        _, q, dq, _ = js
-        paddle = self.kin.paddle(q, dq)
+        t_js, q, dq, _ = js
+        # Velocity the POLICY observes (joint_vel, paddle_lin_vel). The motor-reported dq sampled at one instant
+        # aliases the arm's >45 Hz vibration into the 90 Hz observation and makes the policy flip joint4's
+        # target every frame (docs/j4_oscillation_investigation_20261219.md). 'frame_mean' = mean velocity
+        # over the time since the previous frame, which is what the smooth simulated dq corresponds to.
+        dq_obs = dq
+        if cfg.policy.velocity_obs == "frame_mean":
+          if self._vel_prev is not None and 0.004 < t_js - self._vel_prev[0] < 0.05:
+            dq_obs = (q - self._vel_prev[1]) / (t_js - self._vel_prev[0])
+          self._vel_prev = (t_js, q.copy())
+        paddle = self.kin.paddle(q, dq_obs)
         ball = res.state
         t_inf_ms = np.nan
         ran_policy = False
@@ -417,7 +427,7 @@ class RealRobotRunner:
           if ball.valid:
             lost_since = None
         if active and run_now:
-          obs = self.builder.build(q, dq, paddle, ball, last_action, lost_frames)
+          obs = self.builder.build(q, dq_obs, paddle, ball, last_action, lost_frames)
           t0 = time.perf_counter()
           action = self.policy(obs)
           t_inf_ms = (time.perf_counter() - t0) * 1e3

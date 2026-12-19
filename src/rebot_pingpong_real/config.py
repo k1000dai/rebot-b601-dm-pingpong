@@ -174,6 +174,9 @@ class PolicyCfg:
   """'cpu' or 'cuda'. Measure both (perception_architecture.md §10.5 D-1)."""
   num_threads: int | None = 1
   """torch.set_num_threads on CPU. None keeps the torch default."""
+  velocity_obs: str = "frame_mean"
+  """Velocity the policy observes: 'frame_mean' = (q - q_prev_frame) / dt (mean over the last camera frame
+  interval; removes the aliased >45 Hz vibration of the real arm), 'raw' = the motor-reported dq."""
 
 
 @dataclass
